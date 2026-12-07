@@ -750,9 +750,10 @@ PY
 				g="$g2"
 				gmin="$glow"
 			else
-				# screen on: keep 2nd OPP (256 MHz on Mali-400) as floor and poll at 16 ms (~1 frame)
+				# screen on: top OPP as floor (Mali-400: clock only, no voltage, power-gated
+				# when idle; the first frame of an animation at 256 MHz took ~50 ms) and poll at 16 ms
 				g=$(echo "$fr" | tail -n 1)
-				gmin="$g2"
+				gmin="$g"
 			fi
 			[ -w "$d/polling_interval" ] && echo 16 > "$d/polling_interval" 2>/dev/null || true
 			[ -w "$d/min_freq" ] && echo "$glow" > "$d/min_freq" 2>/dev/null || true

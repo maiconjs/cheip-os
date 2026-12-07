@@ -178,7 +178,7 @@ pub fn video_branch(width: Option<u32>) -> Result<(gst::Bin, gst_app::AppSink), 
     let sink = gst_app::AppSink::builder().caps(&caps.build()).max_buffers(2).drop(true).build();
     // Prefer HW 2D converter/scaler (e.g. sprd-gsp v4l2convert) when available
     if std::env::var("GST_DISABLE_V4L2_CONVERT").as_deref() != Ok("1") {
-        if let Ok(hw) = gst::ElementFactory::make("v4l2convert").build() {
+        if let Ok(hw) = gst::ElementFactory::make("v4l2convert").name("hwconv").build() {
             bin.add_many([&hw, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             gst::Element::link_many([&hw, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             let pad = hw.static_pad("sink").ok_or("pad")?;

@@ -257,6 +257,13 @@ impl SkiaRendererAdapter {
     }
 }
 
+fn thread_cpu_ms() -> f64 {
+    // zeroed: on 32-bit musl the struct has padding fields
+    let mut ts: nix::libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { nix::libc::clock_gettime(nix::libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0
+}
+
 impl crate::fullscreenwindowadapter::FullscreenRenderer for SkiaRendererAdapter {
     fn as_core_renderer(&self) -> &dyn i_slint_core::renderer::Renderer {
         &self.renderer
@@ -266,6 +273,8 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for SkiaRendererAdapter 
         &self,
         rotation: RenderingRotation,
     ) -> Result<DrawOutcome, PlatformError> {
+        let t0 = std::time::Instant::now();
+        let c0 = thread_cpu_ms();
         let outcome = self.renderer.render_transformed(
             rotation.degrees(),
             rotation.translation_after_rotation(self.size),
@@ -274,6 +283,33 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for SkiaRendererAdapter 
         if matches!(outcome, DrawOutcome::Success) {
             self.presenter.present()?;
         }
+        // Cheip OS: the stats line of the MDP renderers (Settings > Show frame rate)
+        #[derive(Clone, Copy, Default)]
+        struct Acc { n: u32, r: f64, c: f64, worst: f64, gap: f64, last: Option<std::time::Instant> }
+        thread_local! { static ACC: std::cell::Cell<Acc> = std::cell::Cell::new(Acc::default()); }
+        let r = t0.elapsed().as_secs_f64() * 1000.0;
+        let c = thread_cpu_ms() - c0;
+        ACC.with(|a| {
+            let mut v = a.get();
+            if let Some(g) = v.last.map(|l| (t0 - l).as_secs_f64() * 1000.0).filter(|g| *g < 250.0) {
+                v.gap += g;
+            }
+            v.last = Some(t0);
+            v.n += 1;
+            v.r += r;
+            v.c += c;
+            v.worst = v.worst.max(r);
+            if v.n >= 120 {
+                let n = v.n as f64;
+                let line = format!(
+                    "skia gbm frames: render+present {:.1} ms, worst {:.1} ms; cpu {:.1} ms, blocked {:.1} ms, interval {:.1} ms\n",
+                    v.r / n, v.worst, v.c / n, (v.r - v.c).max(0.0) / n, v.gap / (n - 1.0)
+                );
+                let _ = std::fs::write("/run/cheip-frames.txt", &line);
+                v = Acc { last: v.last, ..Acc::default() };
+            }
+            a.set(v);
+        });
         Ok(outcome)
     }
 

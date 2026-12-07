@@ -44,6 +44,8 @@ pub struct FullscreenWindowAdapter {
     pacer: crate::display::FramePacer,
     /// a redraw is waiting for the frame rate cap
     deferred: Cell<bool>,
+    /// Cheip OS: the screen was blanked at the last pass (redraws were dropped)
+    blanked: Cell<bool>,
 }
 
 impl WindowAdapter for FullscreenWindowAdapter {
@@ -118,6 +120,7 @@ impl FullscreenWindowAdapter {
             mouse_cursor_image: OnceCell::new(),
             pacer: Default::default(),
             deferred: Cell::new(false),
+            blanked: Cell::new(false),
         }))
     }
 
@@ -134,8 +137,14 @@ impl FullscreenWindowAdapter {
         if crate::display::screen_blank() {
             self.redraw_requested.set(false);
             self.deferred.set(false);
+            self.blanked.set(true);
             self.renderer.set_blank(true);
             return Ok(());
+        }
+        // redraws were dropped while blank: without a frame the CRTC stays off
+        // (black screen, DDR at 192 MHz) until something on screen changes
+        if self.blanked.replace(false) {
+            self.redraw_requested.set(true);
         }
         self.renderer.set_blank(false);
         // Cheip OS: frame rate cap. The redraw stays requested and a timer

@@ -178,6 +178,13 @@ impl super::Surface for OpenGLSurface {
         Ok(())
     }
 
+    /// Cheip OS: repaint only what changed (EGL buffer age; age 0 = full frame).
+    /// Opt-in per device with CHEIP_GL_PARTIAL=1: a full frame costs the
+    /// Mali-400 ~20 ms, so any small animation capped the screen at 30 fps
+    fn use_partial_rendering(&self) -> bool {
+        std::env::var("CHEIP_GL_PARTIAL").is_ok_and(|v| v == "1")
+    }
+
     fn bits_per_pixel(&self) -> Result<u8, PlatformError> {
         let config = self.glutin_context.config();
         let rgb_bits = match config.color_buffer_type() {
