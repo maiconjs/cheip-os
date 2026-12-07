@@ -2,7 +2,7 @@ name: Shell (test e screenshot)
 
 on:
   push:
-    branches: [main]
+    branches: [main, gtexslte-port]
   pull_request:
 
 jobs:

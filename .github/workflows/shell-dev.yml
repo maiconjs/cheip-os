@@ -6,7 +6,7 @@ name: Shell dev build (armv7, fast)
 # to measure a change on real hardware without a new system image.
 on:
   push:
-    branches: [main]
+    branches: [main, gtexslte-port]
     paths: ["shell/**", ".github/workflows/shell-dev.yml"]
   workflow_dispatch:
 
