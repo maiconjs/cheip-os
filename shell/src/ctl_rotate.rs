@@ -18,6 +18,7 @@ static SCREEN_ON: AtomicBool = AtomicBool::new(true);
 thread_local! {
     static NOW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static TIMER: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+    static ROT_GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn accel_dir() -> Option<std::path::PathBuf> {
@@ -87,7 +88,7 @@ fn start_sensor() {
         let (mut last, mut same) = (None, 0);
         let mut logged = 0;
         while RUNNING.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(std::time::Duration::from_millis(70));
             if !SCREEN_ON.load(Ordering::Relaxed) {
                 continue;
             }
@@ -109,7 +110,9 @@ fn start_sensor() {
             }
             last = o;
             if let (Some(o), true) = (o, same >= 2) {
-                WANTED.store(o, Ordering::Relaxed);
+                if WANTED.swap(o, Ordering::Relaxed) != o {
+                    let _ = slint::invoke_from_event_loop(tick);
+                }
             }
         }
     });
@@ -126,6 +129,12 @@ fn turn(ui: &AppWindow, deg: u32) {
     if from == deg {
         return;
     }
+    crate::keys::touch_activity();
+    let gen = ROT_GEN.with(|g| {
+        let n = g.get().wrapping_add(1);
+        g.set(n);
+        n
+    });
     let mut delta = deg as i32 - from as i32;
     if delta > 180 {
         delta -= 360;
@@ -143,6 +152,7 @@ fn turn(ui: &AppWindow, deg: u32) {
             _ => 0,
         });
         i_slint_backend_linuxkms::set_runtime_rotation((deg + base) % 360);
+        i_slint_backend_linuxkms::hold_full_rate(450);
     }
     let sh = ui.global::<Shell>();
     sh.set_landscape(deg == 90 || deg == 270);
@@ -150,14 +160,23 @@ fn turn(ui: &AppWindow, deg: u32) {
     // so it fits, then turns into place
     let anim = !ui.global::<crate::Theme>().get_lite();
     if anim {
-        // while it turns the interface is drawn once into a layer and only
-        // that picture is turned: smooth on a slow GPU
+        let sz = ui.window().size();
+        let aspect = if sz.width > 0 && sz.height > 0 {
+            (sz.width.min(sz.height) as f32) / (sz.width.max(sz.height) as f32)
+        } else {
+            360.0 / 640.0
+        };
+        // while it turns the interface is drawn once into a static inner layer
+        // (`rotcache`) and only that picture is transformed: smooth on Mali-400
         sh.set_rotating(true);
         sh.set_rot_snap(true);
         sh.set_rot_from(-delta as f32);
-        sh.set_rot_scale(if delta.abs() == 90 { 360.0 / 640.0 } else { 1.0 });
+        sh.set_rot_scale(if delta.abs() == 90 { aspect } else { 1.0 });
         let w = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(24), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
+            if ROT_GEN.with(|g| g.get() != gen) {
+                return;
+            }
             if let Some(ui) = w.upgrade() {
                 let sh = ui.global::<Shell>();
                 sh.set_rot_snap(false);
@@ -166,7 +185,10 @@ fn turn(ui: &AppWindow, deg: u32) {
             }
         });
         let w = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(420), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(280), move || {
+            if ROT_GEN.with(|g| g.get() != gen) {
+                return;
+            }
             if let Some(ui) = w.upgrade() {
                 ui.global::<Shell>().set_rotating(false);
             }
@@ -217,7 +239,7 @@ pub fn rotate_by_hand(ui: &AppWindow) {
         let mut t = t.borrow_mut();
         if t.is_none() {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), tick);
             *t = Some(timer);
         }
     });
@@ -246,7 +268,7 @@ pub fn apply(ui: &AppWindow, on: bool) {
         let mut t = t.borrow_mut();
         if on {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), tick);
             *t = Some(timer);
         } else {
             *t = None;

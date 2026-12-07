@@ -169,9 +169,62 @@ export component AppWindow inherits Window {
     width: root.width; height: root.height;
     transform-rotation: Shell.rot-from * 1deg;
     transform-scale: Shell.rot-scale;
+    animate transform-rotation { duration: Shell.rot-snap ? 0ms : 240ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    animate transform-scale { duration: Shell.rot-snap ? 0ms : 240ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+
+    // The open app shrinks into the first switcher card (the most recent app)
+    function into-switcher() {
+        if (Shell.app-open) {
+            Shell.from-x = switcher.card-x;
+            Shell.from-y = switcher.card-y + 32px;
+            Shell.from-size = switcher.card-w;
+            Shell.from-h = switcher.card-h - 32px;
+            Shell.close-app();
+        }
+        Shell.screen = ScreenId.switcher;
+    }
+
+    // Back: one step back inside the app first (a page, a folder, a viewer,
+    // the previous web page); the app closes only from its first screen
+    function go-back() {
+        if (Shell.folder-open && !Shell.app-open) { Shell.folder-open = false; return; }
+        if (Shell.controls-open) { Shell.controls-open = false; return; }
+        if (AppOpts.open) { AppOpts.open = false; return; }
+        if (Shell.app-open) {
+            if (Shell.app-id == "settings" && Settings.page != "") { Settings.back(); return; }
+            if (Shell.app-id == "files") {
+                if (Files.apk-shown) { Files.apk-shown = false; return; }
+                if (Files.viewer != "") { Files.close-viewer(); return; }
+                if (Files.audio-full) { Files.audio-full = false; return; }
+                if (Files.view == "folder" && Files.can-up) { Files.up(); return; }
+                if (Files.view != "home") { Files.open-home(); return; }
+            }
+            if (Shell.app-id == "browser" && WebG.can-back && !(WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.back(); return; }
+            if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
+            if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
+            if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
+            if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
+            if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
+            if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }
+            if (Shell.app-id == "mail" && MailG.drawer) { MailG.drawer = false; return; }
+            if (Shell.app-id == "mail" && MailG.reading) { MailG.close-reading(); return; }
+            if (Shell.app-id == "store" && StoreG.updates-open) { StoreG.updates-open = false; return; }
+            if (Shell.app-id == "store" && StoreG.query != "") { StoreG.search(""); return; }
+            if (Shell.wl-app && Shell.app-id != "browser") { Shell.wl-back(); return; }
+            Shell.close-app();
+            Shell.screen = ScreenId.home;
+            return;
+        }
+        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; return; }
+        if (Shell.searching || Shell.edit-mode) { Shell.searching = false; Shell.edit-mode = false; return; }
+        Shell.screen = ScreenId.home;
+    }
+
+    // Static layer cached on the GPU while rotating so only a single quad transforms per frame
+    rotcache := Rectangle {
+    width: root.width; height: root.height;
     cache-rendering-hint: Shell.rotating;
-    animate transform-rotation { duration: Shell.rot-snap ? 0ms : 360ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
-    animate transform-scale { duration: Shell.rot-snap ? 0ms : 360ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
     home := HomeScreen {
         width: root.width; height: root.height; inset: root.bottom-h; inset-r: root.side-w;
         shown: Shell.screen == ScreenId.home && !Shell.app-open;
@@ -377,55 +430,6 @@ export component AppWindow inherits Window {
                 Shell.controls-drag = 0px;
             }
         }
-    }
-
-    // The open app shrinks into the first switcher card (the most recent app)
-    function into-switcher() {
-        if (Shell.app-open) {
-            Shell.from-x = switcher.card-x;
-            Shell.from-y = switcher.card-y + 32px;
-            Shell.from-size = switcher.card-w;
-            Shell.from-h = switcher.card-h - 32px;
-            Shell.close-app();
-        }
-        Shell.screen = ScreenId.switcher;
-    }
-
-    // Back: one step back inside the app first (a page, a folder, a viewer,
-    // the previous web page); the app closes only from its first screen
-    function go-back() {
-        if (Shell.folder-open && !Shell.app-open) { Shell.folder-open = false; return; }
-        if (Shell.controls-open) { Shell.controls-open = false; return; }
-        if (AppOpts.open) { AppOpts.open = false; return; }
-        if (Shell.app-open) {
-            if (Shell.app-id == "settings" && Settings.page != "") { Settings.back(); return; }
-            if (Shell.app-id == "files") {
-                if (Files.apk-shown) { Files.apk-shown = false; return; }
-                if (Files.viewer != "") { Files.close-viewer(); return; }
-                if (Files.audio-full) { Files.audio-full = false; return; }
-                if (Files.view == "folder" && Files.can-up) { Files.up(); return; }
-                if (Files.view != "home") { Files.open-home(); return; }
-            }
-            if (Shell.app-id == "browser" && WebG.can-back && !(WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.back(); return; }
-            if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
-            if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
-            if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
-            if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
-            if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
-            if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
-            if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }
-            if (Shell.app-id == "mail" && MailG.drawer) { MailG.drawer = false; return; }
-            if (Shell.app-id == "mail" && MailG.reading) { MailG.close-reading(); return; }
-            if (Shell.app-id == "store" && StoreG.updates-open) { StoreG.updates-open = false; return; }
-            if (Shell.app-id == "store" && StoreG.query != "") { StoreG.search(""); return; }
-            if (Shell.wl-app && Shell.app-id != "browser") { Shell.wl-back(); return; }
-            Shell.close-app();
-            Shell.screen = ScreenId.home;
-            return;
-        }
-        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; return; }
-        if (Shell.searching || Shell.edit-mode) { Shell.searching = false; Shell.edit-mode = false; return; }
-        Shell.screen = ScreenId.home;
     }
 
     // Gesture mode: swipe in from the left or right edge = back
@@ -894,6 +898,7 @@ export component AppWindow inherits Window {
     if Sys.night-alpha > 0.001 && !Shell.capturing: Rectangle {
         background: #ffa64d.with-alpha(Sys.night-alpha);
         animate background { duration: 1200ms; easing: Theme.ease; }
+    }
     }
     }
 }

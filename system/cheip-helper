@@ -739,16 +739,25 @@ PY
 			case "$(cat "$d/name" 2>/dev/null)$d" in *gpu*|*kgsl*|*adreno*) ;; *) continue ;; esac
 			fr=$(tr ' ' '\n' < "$d/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
 			[ -n "$fr" ] || continue
+			glow=$(echo "$fr" | head -n 1)
+			g2=$(echo "$fr" | sed -n 2p); [ -n "$g2" ] || g2="$glow"
 			if [ -e /run/cheip-screen-off ]; then
 				# screen off: nothing to draw, the lowest step (it was the top)
-				g=$(echo "$fr" | head -n 1)
-			elif [ $cores = off ]; then
-				# second step from the bottom (the lowest one stutters scrolling)
-				g=$(echo "$fr" | sed -n 2p); [ -n "$g" ] || g=$(echo "$fr" | head -n 1)
+				g="$glow"
+				gmin="$glow"
+			elif [ "$cores" = off ] || [ -e /var/lib/cheip/saver ]; then
+				# battery saver: cap at the second step from the bottom
+				g="$g2"
+				gmin="$glow"
 			else
+				# screen on: keep 2nd OPP (256 MHz on Mali-400) as floor and poll at 16 ms (~1 frame)
 				g=$(echo "$fr" | tail -n 1)
+				gmin="$g2"
 			fi
-			echo "$g" > "$d/max_freq" 2>/dev/null
+			[ -w "$d/polling_interval" ] && echo 16 > "$d/polling_interval" 2>/dev/null || true
+			[ -w "$d/min_freq" ] && echo "$glow" > "$d/min_freq" 2>/dev/null || true
+			echo "$g" > "$d/max_freq" 2>/dev/null || true
+			[ -w "$d/min_freq" ] && echo "$gmin" > "$d/min_freq" 2>/dev/null || true
 		done
 		K=/sys/class/kgsl/kgsl-3d0
 		if [ -w $K/max_pwrlevel ] && [ -r $K/num_pwrlevels ]; then
