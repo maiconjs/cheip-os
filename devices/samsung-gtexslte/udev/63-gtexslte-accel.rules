@@ -1,0 +1,2 @@
+# SM-T285M LIS2HH12 accelerometer: raise ODR from 10 Hz (624 ms/sample) to 400 Hz (~20 ms/sample)
+ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="lis2hh12", ATTR{sampling_frequency}="400"

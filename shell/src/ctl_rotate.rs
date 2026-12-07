@@ -29,10 +29,14 @@ fn read(dir: &std::path::Path, axis: &str) -> Option<f32> {
     std::fs::read_to_string(dir.join(format!("in_accel_{axis}_raw"))).ok()?.trim().parse().ok()
 }
 
-/// "a, b, c; d, e, f; g, h, i" from in_mount_matrix (identity when missing)
+/// "a, b, c; d, e, f; g, h, i" from in_mount_matrix or mount_matrix (identity when missing)
 fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
     let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")) else { return id };
+    let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix"))
+        .or_else(|_| std::fs::read_to_string(dir.join("mount_matrix")))
+    else {
+        return id;
+    };
     let v: Vec<f32> = t.split(|c| c == ',' || c == ';').filter_map(|x| x.trim().parse().ok()).collect();
     if v.len() != 9 {
         return id;
@@ -40,20 +44,18 @@ fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
     [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]]
 }
 
-/// How the phone is held, from one reading: None when flat or unsure
+/// How the tablet is held, from one reading: None when flat or unsure
 fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     let (ax, ay) = (x.abs(), y.abs());
     // flat on the table: nothing to decide
-    if ax.max(ay) < z.abs() * 0.55 {
+    if ax.max(ay) < z.abs() * 0.50 {
         return None;
     }
-    if ax > ay * 1.6 {
-        // left and right were swapped on the Lumia 735: x > 0 is the top to the left
-        return Some(if x > 0.0 { 270 } else { 90 });
+    if ax > ay * 1.4 {
+        return Some(if x > 0.0 { 90 } else { 270 });
     }
-    if ay > ax * 1.6 {
-        // upside down stays upright, like Android
-        return Some(0);
+    if ay > ax * 1.4 {
+        return Some(if y > 0.0 { 0 } else { 180 });
     }
     None
 }
@@ -88,7 +90,7 @@ fn start_sensor() {
         let (mut last, mut same) = (None, 0);
         let mut logged = 0;
         while RUNNING.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(70));
+            std::thread::sleep(std::time::Duration::from_millis(50));
             if !SCREEN_ON.load(Ordering::Relaxed) {
                 continue;
             }
@@ -99,7 +101,7 @@ fn start_sensor() {
             let y = m[1][0] * rx + m[1][1] * ry + m[1][2] * rz;
             let z = m[2][0] * rx + m[2][1] * ry + m[2][2] * rz;
             let o = orientation(x, y, z);
-            if logged < 5 && o.is_some() && o != last {
+            if logged < 20 && o.is_some() && o != last {
                 eprintln!("rotate: x {x} y {y} z {z} -> {o:?}");
                 logged += 1;
             }
@@ -239,7 +241,7 @@ pub fn rotate_by_hand(ui: &AppWindow) {
         let mut t = t.borrow_mut();
         if t.is_none() {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), tick);
             *t = Some(timer);
         }
     });
@@ -268,7 +270,7 @@ pub fn apply(ui: &AppWindow, on: bool) {
         let mut t = t.borrow_mut();
         if on {
             let timer = slint::Timer::default();
-            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), tick);
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), tick);
             *t = Some(timer);
         } else {
             *t = None;
