@@ -1,0 +1,24 @@
+From: SM-T285M Cheip-OS Port <gtexslte-port>
+Subject: [PATCH] mmc: block: apply mmc_block.force_ro=1 only to non-SD (eMMC) cards
+
+When CONFIG_CMDLINE enables mmc_block.force_ro=1 to keep the stock Android
+eMMC partitions strictly read-only, marking all MMC block devices read-only
+also marks the microSD partition (/dev/mmcblk1p1) GD_READ_ONLY so fsck.ext4
+and mount -o rw,remount fail on / during Cheip-OS OpenRC boot.
+Gate force_ro with !mmc_card_sd(card) so eMMC remains read-only while the
+microSD Cheip-OS rootfs mounts read-write cleanly.
+
+diff --git a/drivers/mmc/core/block.c b/drivers/mmc/core/block.c
+index 7be3eb9d0..61c162f81 100644
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -2627,7 +2627,8 @@ static struct mmc_blk_data *mmc_blk_alloc_req(struct mmc_card *card,
+ 	md->disk->fops = &mmc_bdops;
+ 	md->disk->private_data = md;
+ 	md->parent = parent;
+-	set_disk_ro(md->disk, md->read_only || default_ro || force_ro);
++	/* Keep eMMC (Android) strictly read-only while allowing microSD Cheip-OS rootfs RW */
++	set_disk_ro(md->disk, md->read_only || default_ro || (force_ro && !mmc_card_sd(card)));
+ 	if (area_type & MMC_BLK_DATA_AREA_RPMB)
+ 		md->disk->flags |= GENHD_FL_NO_PART;
+ 

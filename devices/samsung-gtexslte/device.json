@@ -1,0 +1,28 @@
+{
+  "name": "Galaxy Tab A 7.0 (2016) LTE",
+  "codename": "samsung-gtexslte",
+  "arch": "armv7",
+  "pmos_device": "samsung-gtexslte",
+  "status": "port",
+  "maintainer": "gtexslte-port",
+  "tested": "0.6.34",
+  "works": [
+    "display",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "charging",
+    "gpu",
+    "usb",
+    "vibration"
+  ],
+  "missing": [
+    "touch",
+    "rotation",
+    "modem",
+    "camera",
+    "suspend"
+  ],
+  "install": "sd",
+  "files": "Dual-boot SM-T285M (SC9830i): Android stock kept untouched on eMMC (mmcblk0 RO via mmc_block.force_ro=1 !mmc_card_sd), Cheip OS 0.6.34 rootfs on microSD (mmcblk1p1, ext4 LABEL=cheip_root) booted from RECOVERY (mmcblk0p21) with mainline Linux 6.18.64-gtexslte-v96-cheip, DTS, UCM2 and OpenRC services."
+}

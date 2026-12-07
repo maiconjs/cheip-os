@@ -1,5 +1,6 @@
 //! Tasti fisici del telefono (volume e accensione) letti da evdev,
-//! in un thread: i Lumia li espongono come gpio-keys o pm8941-pwrkey.
+//! in un thread: i Lumia li espongono come gpio-keys o pm8941-pwrkey;
+//! tablet e telefoni più vecchi aggiungono Home, Indietro e Menu.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
@@ -9,6 +10,9 @@ pub enum Key {
     PowerLong,
     /// Power and volume down together: a screenshot
     Screenshot,
+    Home,
+    Back,
+    Recents,
 }
 
 /// Power held right now (the keys sit on two input devices: the combo for a
@@ -41,10 +45,11 @@ pub fn touch_activity() {
 
 #[cfg(feature = "native")]
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
-    use crate::evdev_lite::{enumerate, EV_KEY, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
+    use crate::evdev_lite::{enumerate, EV_KEY, KEY_BACK, KEY_HOMEPAGE, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
     touch_activity();
     for mut dev in enumerate() {
-        if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER)) {
+        // Tablets and older phones add Home, Back and Menu keys (bezel or capacitive)
+        if ![KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_POWER, KEY_HOMEPAGE, KEY_BACK, KEY_MENU].iter().any(|k| dev.has_key(*k)) {
             // Touchscreen and the rest: only note that the user is there
             let _ = std::thread::Builder::new().name("touch-watch".into()).spawn(move || loop {
                 if dev.read_events().is_err() {
@@ -116,6 +121,10 @@ pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
                 match ev.code {
                     KEY_VOLUMEUP => on_key(Key::VolumeUp),
                     KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
+                    // navigation keys: the press only, never the auto-repeat
+                    KEY_HOMEPAGE if ev.value == 1 => on_key(Key::Home),
+                    KEY_BACK if ev.value == 1 => on_key(Key::Back),
+                    KEY_MENU if ev.value == 1 => on_key(Key::Recents),
                     _ => {}
                 }
             }

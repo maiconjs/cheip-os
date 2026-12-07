@@ -1,0 +1,9 @@
+// The shell runs as the wheel user from OpenRC, with no logind session, so
+// polkit never sees it as "active" and NetworkManager refused Wi-Fi on/off,
+// scans and connections ("not authorized"). Wheel may manage the network
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

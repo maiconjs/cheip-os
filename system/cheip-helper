@@ -176,6 +176,16 @@ case "${1:-}" in
 		ip link set wlan0 up 2>/dev/null
 		nmcli radio wifi on 2>/dev/null
 		;;
+	wifi-save)
+		# The shell runs as the user: NetworkManager loads only keyfiles owned by
+		# root, so the network it joins (password included) arrives on stdin,
+		# never on a command line, and is written here
+		case "${2:-}" in
+			''|*[!0-9a-f-]*) echo "uso: wifi-save UUID < keyfile" >&2; exit 2 ;;
+		esac
+		f="/etc/NetworkManager/system-connections/cheip-$2.nmconnection"
+		(umask 077; head -c 4096 > "$f") && nmcli connection load "$f" || { rm -f "$f"; exit 1; }
+		;;
 	netreset)
 		# Settings > Reset: every saved Wi-Fi network forgotten (Bluetooth
 		# devices are removed by the shell with bluetoothctl)

@@ -432,6 +432,13 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                     _ => {}
                 },
                 input::Event::Keyboard(input::event::KeyboardEvent::Key(key_event)) => {
+                    // The shell handles the navigation keys through evdev, even on the lock screen.
+                    // Do not also deliver them as keyboard shortcuts to the focused application.
+                    // KEY_MENU, KEY_BACK, KEY_HOMEPAGE
+                    if matches!(key_event.key(), 139 | 158 | 172) {
+                        continue;
+                    }
+
                     // On Linux key codes have a fixed offset of 8: https://docs.rs/xkbcommon/0.6.0/xkbcommon/xkb/struct.Keycode.html
                     let key_code = xkb::Keycode::new(key_event.key() + 8);
                     let state = key_event.key_state();

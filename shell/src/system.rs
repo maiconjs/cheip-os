@@ -1201,31 +1201,29 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     }
     let bytes: String = ssid.bytes().map(|b| format!("{b};")).collect();
     let psk: String = password.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-    let file = format!("/etc/NetworkManager/system-connections/cheip-{uuid}.nmconnection");
     let body = format!(
         "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
         ssid.replace(['\n', '\r'], " ")
     );
+    // NetworkManager loads only keyfiles owned by root and the shell is the
+    // user: the helper writes it (and loads it), the body goes on stdin
     {
         use std::io::Write;
-        let mut o = fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
+        use std::process::Stdio;
+        let mut child = Command::new("doas").args(["/usr/libexec/cheip/cheip-helper", "wifi-save", &uuid])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map_err(|_| "Connection failed".to_string())?;
+        let wrote = child.stdin.take().map(|mut i| i.write_all(body.as_bytes()).is_ok()).unwrap_or(false);
+        if !wrote || !child.wait().map(|s| s.success()).unwrap_or(false) {
+            return Err("Connection failed".into());
         }
-        let mut f = o.open(&file).map_err(|_| "Connection failed".to_string())?;
-        f.write_all(body.as_bytes()).map_err(|_| "Connection failed".to_string())?;
     }
-    let _ = Command::new("nmcli").args(["connection", "load", &file]).output();
     let out = Command::new("nmcli").args(["--wait", "40", "connection", "up", "uuid", &uuid]).output().map_err(|_| "NetworkManager not available".to_string())?;
     if out.status.success() {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
         let _ = Command::new("nmcli").args(["connection", "delete", "uuid", &uuid]).output();
-        let _ = fs::remove_file(&file);
         if err.contains("Secrets were required") || err.contains("secrets") || err.contains("802-1X") {
             Err("Wrong password".into())
         } else {

@@ -143,6 +143,28 @@ export component AppWindow inherits Window {
 
     // Auto-rotate: the whole interface turns into its new orientation
     // (the screen itself is turned by the backend, this is the animation)
+    public function nav-back() {
+        if (!root.unlocked) { return; }
+        rotwrap.go-back();
+    }
+
+    public function nav-home() {
+        if (!root.unlocked) { return; }
+        Shell.controls-open = false;
+        AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+        Shell.close-app();
+        Shell.searching = false;
+        Shell.edit-mode = false;
+        Shell.screen = ScreenId.home;
+    }
+
+    public function nav-recents() {
+        if (!root.unlocked) { return; }
+        Shell.controls-open = false;
+        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
+        else { rotwrap.into-switcher(); }
+    }
+
     rotwrap := Rectangle {
     width: root.width; height: root.height;
     transform-rotation: Shell.rot-from * 1deg;
@@ -497,29 +519,17 @@ export component AppWindow inherits Window {
             NavKey {
                 kind: 2; height: 56px;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => {
-                    Shell.controls-open = false;
-                    if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
-                    else { rotwrap.into-switcher(); }
-                }
+                tap => { root.nav-recents(); }
             }
             NavKey {
                 kind: 1; height: 56px;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => {
-                    Shell.controls-open = false;
-                    // home: every sheet and popup over the home or an app goes too
-                    AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
-                    Shell.close-app();
-                    Shell.searching = false;
-                    Shell.edit-mode = false;
-                    Shell.screen = ScreenId.home;
-                }
+                tap => { root.nav-home(); }
             }
             NavKey {
                 kind: 0; height: 56px;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => { rotwrap.go-back(); }
+                tap => { root.nav-back(); }
             }
         }
     }
@@ -535,31 +545,19 @@ export component AppWindow inherits Window {
                 fixed: root.land;
                 kind: 0;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => { rotwrap.go-back(); }
+                tap => { root.nav-back(); }
             }
             NavKey {
                 fixed: root.land;
                 kind: 1;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => {
-                    Shell.controls-open = false;
-                    // home: every sheet and popup over the home or an app goes too
-                    AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
-                    Shell.close-app();
-                    Shell.searching = false;
-                    Shell.edit-mode = false;
-                    Shell.screen = ScreenId.home;
-                }
+                tap => { root.nav-home(); }
             }
             NavKey {
                 fixed: root.land;
                 kind: 2;
                 tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
-                tap => {
-                    Shell.controls-open = false;
-                    if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
-                    else { rotwrap.into-switcher(); }
-                }
+                tap => { root.nav-recents(); }
             }
         }
     }

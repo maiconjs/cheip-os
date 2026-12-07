@@ -98,6 +98,7 @@ package() {
 	done
 	install -Dm755 scripts/dtb-lumia.py "$pkgdir"/usr/libexec/cheip/dtb-lumia.py
 	install -Dm644 system/cheip-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/cheip-wifi.conf
+	install -Dm644 system/50-cheip-networkmanager.rules "$pkgdir"/etc/polkit-1/rules.d/50-cheip-networkmanager.rules
 	install -Dm644 keys/claude-dev.pub "$pkgdir"/usr/share/cheip/claude-dev.pub
 	install -Dm644 system/cheip-gpu.modprobe "$pkgdir"/etc/modprobe.d/cheip-gpu.conf
 	install -Dm644 system/cheip-sysctl.conf "$pkgdir"/etc/sysctl.d/90-cheip.conf

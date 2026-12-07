@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Optional companion DTB for Samsung Galaxy Tab A 7.0 LTE (SM-T285M)
+ * with the LTE CP1 modem isolated (+71.5 MiB usable RAM).
+ *
+ * NOT intended as the default boot.img DTB. Removing smem@87800000 (5 MiB)
+ * and modem@89600000 (66.5 MiB) requires sc9830-cp-isolate (triggered by
+ * "sprd,disable-lte-cp") to hold CP1 in reset/deep-sleep/shutdown so SBoot's
+ * pre-started CP1 cannot DMA into reclaimed Linux RAM.
+ */
+/dts-v1/;
+
+#include "sprd-sc9830i-gtexslte.dts"
+
+/ {
+	model = "Samsung Galaxy Tab A 7.0 LTE (SM-T285M, No-Modem +71.5 MiB)";
+	sprd,disable-lte-cp;
+
+	/delete-node/ modem-ipc@8aa40000;
+
+	reserved-memory {
+		/delete-node/ smem@87800000;
+		/delete-node/ modem@89600000;
+	};
+};

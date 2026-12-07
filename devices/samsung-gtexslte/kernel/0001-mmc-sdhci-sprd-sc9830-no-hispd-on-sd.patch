@@ -1,0 +1,31 @@
+From: SM-T285M Cheip-OS Port <gtexslte-port>
+Subject: [PATCH] mmc: sdhci-sprd-sc9830: enable SDHCI_QUIRK_NO_HISPD_BIT for mmc1 SD slot
+
+On Spreadtrum SC9830i (sdhost-3.0), both the microSD slot (mmc1, sd@20300000)
+and Wi-Fi SDIO (mmc2, sdio_wifi@20400000) operate at 48 MHz SD High-Speed using
+sprd,delay = <3 3 3> while leaving SDHCI_CTRL_HISPD (0x28 BIT(2)) clear.
+Previously only MMC_CAP2_NO_MMC | MMC_CAP2_NO_SD received SDHCI_QUIRK_NO_HISPD_BIT,
+causing sector 0 and block read I/O errors ("recovery failed!") on mmc1 SDXC cards.
+Clearing BIT(2) via MMC_CAP2_NO_MMC restores reliable microSD reads while leaving
+eMMC DDR52 (mmc0) untouched.
+
+diff --git a/drivers/mmc/host/sdhci-sprd-sc9830.c b/drivers/mmc/host/sdhci-sprd-sc9830.c
+index 41fb94784..d557add02 100644
+--- a/drivers/mmc/host/sdhci-sprd-sc9830.c
++++ b/drivers/mmc/host/sdhci-sprd-sc9830.c
+@@ -241,11 +241,11 @@ static int sc9830_sdhci_probe(struct platform_device *pdev)
+ 
+ 	/*
+ 	 * Vendor sdhost.c leaves SDHCI_CTRL_HISPD (0x28 bit 2) clear in
+-	 * MMC_TIMING_SD_HS and controls SDIO1 phase solely via sprd,delay.
+-	 * Gate on SDIO-only hosts so mmc0 (eMMC DDR52) and mmc1 are untouched.
++	 * MMC_TIMING_SD_HS for both SD (mmc1) and SDIO (mmc2), controlling
++	 * 48 MHz sampling phase solely via sprd,delay (<3 3 3>). Leave eMMC
++	 * (mmc0 DDR52) untouched.
+ 	 */
+-	if ((host->mmc->caps2 & (MMC_CAP2_NO_MMC | MMC_CAP2_NO_SD)) ==
+-	    (MMC_CAP2_NO_MMC | MMC_CAP2_NO_SD))
++	if (host->mmc->caps2 & MMC_CAP2_NO_MMC)
+ 		host->quirks |= SDHCI_QUIRK_NO_HISPD_BIT;
+ 
+ 	/* Require opt-in DT flags for DDR/UHS modes rather than raw CAPS1. */

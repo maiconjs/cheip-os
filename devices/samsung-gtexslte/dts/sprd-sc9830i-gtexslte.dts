@@ -1,0 +1,1218 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/clock/sprd,sc9830-clk.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/sprd,sc9830-power.h>
+#include <dt-bindings/thermal/thermal.h>
+
+/ {
+	model = "Samsung Galaxy Tab A 7.0 LTE (SM-T285M)";
+	compatible = "samsung,gtexslte", "sprd,sc9830i";
+	/* SPRD bootloader picks the DTB from dt.img by this id */
+	sprd,sc-id = <9830 3 0x20000>;
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	aliases {
+		serial0 = &uart0;
+		serial1 = &uart1;
+		serial3 = &uart3;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		mmc0 = &emmc;
+		mmc1 = &sd;
+		mmc2 = &sdio_wifi;
+	};
+
+	chosen {
+		bootargs = "console=tty0 fbcon=rotate:2 fbcon=font:TER16x32 quiet splash loglevel=3 vt.global_cursor_default=0 clk_ignore_unused pd_ignore_unused";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x60000000>;
+	};
+
+	/* LTE SMSG ring inside the no-map CP reservation (stock rev03). */
+	modem-ipc@8aa40000 {
+		compatible = "sprd,sc9830-lte-smsg";
+		reg = <0x8aa40000 0x1000>;
+		memory-region = <&lte_smem>;
+		sprd,doorbell = <&ap_mbox>;
+		/* AON mailbox, AP receive side (vendor SCI_IRQ(69)) */
+		interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
+		sim-detect-gpios = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Regions the bootloader hands to other masters (stock DTS
+		 * /memreserve/ + cmdline sec_log=). The LTE CP is started by the
+		 * bootloader and keeps writing here: without these, Linux pages get
+		 * randomly corrupted (seen as garbled fbcon text). */
+		sec_log@86b00000 {
+			reg = <0x86b00000 0x100000>;
+			no-map;
+		};
+
+		lte_smem: smem@87800000 {	/* SIPC shared memory */
+			reg = <0x87800000 0x500000>;
+			no-map;
+		};
+
+		modem@89600000 {	/* LTE CP firmware/RAM (incl. tlfixnv/tlruntimenv) */
+			reg = <0x89600000 0x4280000>;
+			no-map;
+		};
+
+		overlay@9f600000 {	/* display overlay */
+			reg = <0x9f600000 0x800000>;
+			no-map;
+		};
+
+		ramoops@9e000000 {
+			compatible = "ramoops";
+			reg = <0x9e000000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x40000>;
+			no-map;
+		};
+
+		fb_reserved: framebuffer@9ea48000 {
+			reg = <0x9ea48000 0xbb8000>;
+			no-map;
+		};
+	};
+
+	framebuffer@9ea48000 {
+		compatible = "simple-framebuffer";
+		reg = <0x9ea48000 0xbb8000>;
+		width = <800>;
+		height = <1280>;
+		stride = <3200>;
+		format = "a8r8g8b8";	/* verified with colour bars */
+		status = "disabled";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		enable-method = "sprd,sc9830-smp";
+
+		cpu0: cpu@f00 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf00>;
+			clock-frequency = <1500000000>;
+			clocks = <&clks CLK_CA7_CORE>;
+			cpu-supply = <&vddarm>;
+			operating-points-v2 = <&cpu_opp_table>;
+			#cooling-cells = <2>;
+		};
+		cpu1: cpu@f01 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf01>;
+			clock-frequency = <1500000000>;
+			clocks = <&clks CLK_CA7_CORE>;
+			cpu-supply = <&vddarm>;
+			operating-points-v2 = <&cpu_opp_table>;
+			#cooling-cells = <2>;
+		};
+		cpu2: cpu@f02 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf02>;
+			clock-frequency = <1500000000>;
+			clocks = <&clks CLK_CA7_CORE>;
+			cpu-supply = <&vddarm>;
+			operating-points-v2 = <&cpu_opp_table>;
+			#cooling-cells = <2>;
+		};
+		cpu3: cpu@f03 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf03>;
+			clock-frequency = <1500000000>;
+			clocks = <&clks CLK_CA7_CORE>;
+			cpu-supply = <&vddarm>;
+			operating-points-v2 = <&cpu_opp_table>;
+			#cooling-cells = <2>;
+		};
+	};
+
+	pmu {
+		compatible = "arm,cortex-a7-pmu";
+		interrupts = <GIC_SPI 92 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 93 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 94 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-affinity = <&cpu0>, <&cpu1>, <&cpu2>, <&cpu3>;
+	};
+
+	cpu_opp_table: opp-table {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-768000000 {
+			opp-hz = /bits/ 64 <768000000>;
+			opp-microvolt = <900000 900000 1150000>;
+			clock-latency-ns = <100000>;
+		};
+		opp-900000000 {
+			opp-hz = /bits/ 64 <900000000>;
+			opp-microvolt = <900000 900000 1150000>;
+			clock-latency-ns = <100000>;
+		};
+		opp-1200000000 {
+			opp-hz = /bits/ 64 <1200000000>;
+			opp-microvolt = <1000000 1000000 1150000>;
+			clock-latency-ns = <100000>;
+		};
+		opp-1350000000 {
+			opp-hz = /bits/ 64 <1350000000>;
+			opp-microvolt = <1000000 1000000 1150000>;
+			clock-latency-ns = <100000>;
+		};
+		opp-1500000000 {
+			opp-hz = /bits/ 64 <1500000000>;
+			opp-microvolt = <1100000 1100000 1150000>;
+			clock-latency-ns = <100000>;
+		};
+	};
+
+	gic: interrupt-controller@12001000 {
+		compatible = "arm,cortex-a15-gic";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0x12001000 0x1000>,
+		      <0x12002000 0x1000>;
+	};
+
+	timer {
+		compatible = "arm,armv7-timer";
+		/* CNTPCT stays 0 (CA7_TS0/TS1 do not reach the cores) */
+		status = "disabled";
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>;
+		clock-frequency = <26000000>;
+		/* the 3.10 kernel never used the arch timer: do not trust
+		 * CNTFRQ/CNTVOFF from firmware, use the physical timer */
+		arm,cpu-registers-not-fw-configured;
+	};
+
+	/* CA7_TS0 CoreSight timestamp generator (26 MHz MMIO clocksource/sched_clock);
+	 * CA7_TS1 is redundant once CA7_TS0 drives timekeeping directly */
+	syscounter@40410000 {
+		compatible = "sprd,sc9830-tsgen";
+		reg = <0x40410000 0x1000>;
+		clock-frequency = <26000000>;
+		status = "disabled";
+	};
+
+	syscounter@40400000 {
+		compatible = "sprd,sc9830-tsgen";
+		reg = <0x40400000 0x1000>;
+		clock-frequency = <26000000>;
+	};
+
+	/* AON GPTIMER0 (clocksource) + AP TIMER0 (clockevent), 32 kHz,
+	 * as used by the stock kernel (timer_sc8830.c, bctimer = SPI 118) */
+	timer@40050000 {
+		compatible = "sprd,sc9830-timer";
+		reg = <0x40050000 0x1000>,
+		      <0x40220000 0x1000>,
+		      <0x40320000 0x1000>,
+		      <0x40330000 0x1000>;
+		interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>;
+		clock-frequency = <32768>;
+	};
+
+	ext_26m: clock-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+	};
+
+	pmu_apb: syscon@402b0000 {
+		compatible = "syscon";
+		reg = <0x402b0000 0x4000>;
+	};
+
+	aon_clk: syscon@402d0000 {
+		compatible = "syscon";
+		reg = <0x402d0000 0x1000>;
+	};
+
+	pinctrl: pin_ctrl: pinctrl@402a0000 {
+		compatible = "sprd,sc9830-pinctrl", "syscon";
+		reg = <0x402a0000 0x1000>;
+	};
+
+	aon_apb: syscon@402e0000 {
+		compatible = "syscon";
+		reg = <0x402e0000 0x1000>;
+	};
+
+	/* SCX35L: AP_AHB is at 0x20e00000 (stock DT "sprd,ahb"); the
+	 * 0x20d00000 in __hardware-sc8830.h is wrong for this chip */
+	ap_ahb: syscon@20e00000 {
+		compatible = "syscon";
+		reg = <0x20e00000 0x10000>;
+	};
+
+	ap_apb: syscon@71300000 {
+		compatible = "syscon";
+		reg = <0x71300000 0x1000>;
+	};
+
+	ap_clk: syscon@21500000 {
+		compatible = "syscon";
+		reg = <0x21500000 0x1000>;
+	};
+
+	mm_ahb: syscon@60d00000 {
+		compatible = "syscon";
+		reg = <0x60d00000 0x1000>;
+	};
+
+	clks: clock-controller {
+		compatible = "sprd,sc9830-clk";
+		#clock-cells = <1>;
+		clocks = <&ext_26m>;
+		clock-names = "ext_26m";
+		sprd,aon-apb = <&aon_apb>;
+		sprd,aon-clk = <&aon_clk>;
+		sprd,ap-ahb = <&ap_ahb>;
+		sprd,ap-apb = <&ap_apb>;
+		sprd,ap-clk = <&ap_clk>;
+		sprd,pmu-apb = <&pmu_apb>;
+	};
+
+	pwrdms: power-controller {
+		compatible = "sprd,sc9830-pmu-domains";
+		#power-domain-cells = <1>;
+		sprd,syscon = <&pmu_apb>;
+	};
+
+	vdd_1v8: regulator-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vdd_sdio_wifi: regulator-sdio-wifi {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_sdio_wifi";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vdd_sar_2v8: regulator-sar-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_sar_2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&ap_gpio 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	vdd_sar_1v8: regulator-sar-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_sar_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&ap_gpio 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	hwspinlock1: hwspinlock@40060000 {
+		compatible = "sprd,sc9830-hwspinlock";
+		reg = <0x40060000 0x1000>;
+		#hwlock-cells = <1>;
+		sprd,syscon-eb = <&aon_apb 0x0 0x400000>; /* APB_EB0.SPLK_EB */
+	};
+
+	uart0: serial@70000000 {
+		compatible = "sprd,sc9836-uart";
+		reg = <0x70000000 0x1000>;
+		interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_UART0>, <&clks CLK_48M>, <&clks CLK_UART0>;
+		clock-names = "uart", "source", "enable";
+	};
+
+	uart1: serial@70100000 {
+		status = "disabled";	/* v7 bisect */
+		compatible = "sprd,sc9836-uart";
+		reg = <0x70100000 0x1000>;
+		interrupts = <GIC_SPI 3 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_UART1>;
+		clock-names = "uart";
+	};
+
+	uart3: serial@70300000 {
+		compatible = "sprd,sc9836-uart";
+		reg = <0x70300000 0x1000>;
+		interrupts = <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_UART3>, <&ext_26m>, <&clks CLK_UART3>;
+		clock-names = "uart", "source", "enable";
+
+		gnss {
+			compatible = "lsi,s5n6420";
+			current-speed = <115200>;
+			vcc-supply = <&vddsdio>;
+			clocks = <&clks CLK_AUX0>;
+			clock-names = "clk_aux0";
+			pwr-en-gpios = <&ap_gpio 11 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&ap_gpio 10 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* ---- v36: drivers for a graphical boot ---------------------------- */
+
+	/* AP GPIO: same layout as SC9860 (16 banks x 16, 0x80 stride),
+	 * checked on the device (gpio50 LCD reset = bank 3 bit 2, out high) */
+	ap_gpio: gpio@40280000 {
+		compatible = "sprd,sc9830-gpio", "sprd,sc9860-gpio";
+		reg = <0x40280000 0x1000>;
+		interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+
+	};
+
+	adi_bus: spi@40030000 {
+		compatible = "sprd,sc9830-adi";
+		reg = <0x40030000 0x10000>;
+		hwlocks = <&hwspinlock1 0>; /* HWLOCK_ADI */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pmic: pmic@0 {
+			compatible = "sprd,sc2723";
+			reg = <0>;
+			spi-max-frequency = <26000000>;
+			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* Phase 6.1: SC2723 audio codec (analog part via ADI, digital
+			 * part "DP" at 0x40000000, only touched while AUD_EB is on) */
+			sc2723_codec: audio-codec {
+				compatible = "sprd,sc2723-codec";
+				#sound-dai-cells = <0>;
+				sprd,syscon-aon-apb = <&aon_apb>;
+				sprd,dp-reg = <0x40000000 0x1000>;
+				/* headset: insert / button comparators (high = active),
+				 * mic + button voltage on AuxADC channel 20 */
+				detect-gpios = <&pmic_eic 8 GPIO_ACTIVE_HIGH>;
+				button-gpios = <&pmic_eic 3 GPIO_ACTIVE_HIGH>;
+				io-channels = <&pmic_adc 20>;
+				io-channel-names = "headmic";
+			};
+
+			regulators {
+				compatible = "sprd,sc2723-regulator";
+
+				/* LCD VCI 3.3 V (stock panel-ext-pin) */
+				vddsim1: vddsim1 {
+					regulator-name = "vddsim1";
+					regulator-always-on;
+					regulator-boot-on;
+				};
+
+				/* touchscreen VDD, 3.0 V as set by the stock
+				 * mip4 driver; the mainline melfas_mip4 has no
+				 * supply property, so keep it on */
+				vddsim2: vddsim2 {
+					regulator-name = "vddsim2";
+					regulator-min-microvolt = <3000000>;
+					regulator-max-microvolt = <3000000>;
+					regulator-always-on;
+				};
+
+				/* USB 2.0 PHY 3.3 V LDO (enabled by bootloader) */
+				vddusb: vddusb {
+					regulator-name = "vddusb";
+					regulator-always-on;
+					regulator-boot-on;
+				};
+
+				/* ARM core DCDC buck for CPU DVFS (0.90 V .. 1.10 V) */
+				vddarm: vddarm {
+					regulator-name = "vddarm";
+					regulator-min-microvolt = <900000>;
+					regulator-max-microvolt = <1150000>;
+					regulator-always-on;
+					regulator-boot-on;
+				};
+
+				vddkpled: vddkpled {
+					regulator-name = "vddkpled";
+					regulator-min-microvolt = <3300000>;
+					regulator-max-microvolt = <3300000>;
+				};
+
+				vddsdcore: vddsdcore {
+					regulator-name = "vddsdcore";
+					regulator-min-microvolt = <3000000>;
+					regulator-max-microvolt = <3000000>;
+				};
+
+				vddsdio: vddsdio {
+					regulator-name = "vddsdio";
+					regulator-min-microvolt = <3000000>;
+					regulator-max-microvolt = <3000000>;
+				};
+
+				vddcon: vddcon {
+					regulator-name = "vddcon";
+					regulator-min-microvolt = <1600000>;
+					regulator-max-microvolt = <1600000>;
+				};
+
+				vddwifipa: vddwifipa {
+					regulator-name = "vddwifipa";
+					regulator-min-microvolt = <3300000>;
+					regulator-max-microvolt = <3300000>;
+				};
+
+				/* camera rails, stock sensor_power_gtelte.c values:
+				 * vddcamd feeds sensor IO (1.8 V), vddcamio the
+				 * sensor core (1.2 V), despite the LDO names */
+				vddcama: vddcama {
+					regulator-name = "vddcama";
+					regulator-min-microvolt = <2800000>;
+					regulator-max-microvolt = <2800000>;
+				};
+
+				vddcammot: vddcammot {
+					regulator-name = "vddcammot";
+					regulator-min-microvolt = <2800000>;
+					regulator-max-microvolt = <2800000>;
+				};
+
+				vddcamd: vddcamd {
+					regulator-name = "vddcamd";
+					regulator-min-microvolt = <1800000>;
+					regulator-max-microvolt = <1800000>;
+				};
+
+				vddcamio: vddcamio {
+					regulator-name = "vddcamio";
+					regulator-min-microvolt = <1200000>;
+					regulator-max-microvolt = <1200000>;
+				};
+			};
+
+			rtc@80 {
+				compatible = "sprd,sc2723-rtc";
+				reg = <0x80>;
+				interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			pmic_eic: gpio@100 {
+				compatible = "sprd,sc2723-eic";
+				reg = <0x100>;
+				interrupts = <5 IRQ_TYPE_LEVEL_HIGH>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+			};
+
+			/* AuxADC: owns HWLOCK_ADC (4); ch 1 battery NTC, ch 20 headset mic */
+			pmic_adc: adc@300 {
+				compatible = "sprd,sc2723-adc";
+				reg = <0x300>;
+				interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
+				#io-channel-cells = <1>;
+				hwlocks = <&hwspinlock1 4>;
+			};
+
+			fuel-gauge@500 {
+				compatible = "sprd,sc2723-fgu";
+				reg = <0x500>;
+				sprd,efuse-base = <0x200>;
+				interrupts = <4 IRQ_TYPE_LEVEL_HIGH>;
+				io-channels = <&pmic_adc 1>;
+				io-channel-names = "bat-temp";
+				sprd,syscon-aon-apb = <&aon_apb>;
+				power-supplies = <&sm5701_chg>;
+			};
+
+			vibrator@8f8 {
+				compatible = "sprd,sc2723-vibrator";
+				reg = <0x8f8>;
+			};
+		};
+	};
+
+	emmc: mmc@20600000 {
+		compatible = "sprd,sc9830-sdhci";
+		reg = <0x20600000 0x1000>;
+		interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_EMMC>;
+		sprd,syscon-eb = <&ap_ahb 0x0 0x800>;	/* AHB_EB.EMMC_EB */
+		sprd,delay = <0x34 0x08 0x08>;		/* stock sdio3 node */
+		bus-width = <8>;
+		max-frequency = <52000000>;
+		non-removable;
+		cap-mmc-highspeed;
+		cap-mmc-hw-reset;
+		mmc-ddr-1_8v;
+		vqmmc-supply = <&vdd_1v8>;
+		no-sd;
+		no-sdio;
+	};
+
+	sd: mmc@20300000 {
+		compatible = "sprd,sc9830-sdhci";
+		reg = <0x20300000 0x1000>;
+		interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_SDIO0>;
+		assigned-clocks = <&clks CLK_SDIO0>;
+		assigned-clock-parents = <&clks CLK_384M>;
+		sprd,syscon-eb = <&ap_ahb 0x0 0x100>;	/* AHB_EB.SDIO0_EB */
+		sprd,delay = <0x03 0x03 0x03>;		/* stock sdio_sd node */
+		bus-width = <4>;
+		max-frequency = <50000000>;
+		cd-gpios = <&ap_gpio 144 GPIO_ACTIVE_LOW>;
+		vmmc-supply = <&vddsdcore>;
+		vqmmc-supply = <&vddsdio>;
+		cap-sd-highspeed;
+		disable-wp;
+		no-1-8-v;
+		no-mmc;
+		no-sdio;
+	};
+
+	sdio_wifi: mmc@20400000 {
+		compatible = "sprd,sc9830-sdhci";
+		reg = <0x20400000 0x1000>;
+		interrupts = <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_SDIO1>;
+		assigned-clocks = <&clks CLK_SDIO1>;
+		assigned-clock-parents = <&clks CLK_96M>;
+		sprd,syscon-eb = <&ap_ahb 0x0 0x200>;	/* AHB_EB.SDIO1_EB */
+		sprd,delay = <0x03 0x03 0x03>;		/* stock sdio_wifi node */
+		bus-width = <4>;
+		max-frequency = <50000000>;
+		vmmc-supply = <&vdd_sdio_wifi>;
+		vqmmc-supply = <&vdd_1v8>;
+		non-removable;
+		cap-sd-highspeed;
+		keep-power-in-suspend;
+		no-1-8-v;
+		no-mmc;
+		no-sd;
+	};
+
+	sprd_marlin: sprd-marlin {
+		compatible = "sprd,marlin";
+		gpios = <&ap_gpio 97 GPIO_ACTIVE_HIGH>,	/* marlin gpio0: wake_ack */
+			<&ap_gpio 132 GPIO_ACTIVE_HIGH>,/* marlin gpio1: data_irq */
+			<&ap_gpio 133 GPIO_ACTIVE_HIGH>,/* marlin gpio2: wake_out */
+			<&ap_gpio 30 GPIO_ACTIVE_HIGH>,	/* marlin gpio3: io_ready / coex */
+			<&ap_gpio 130 GPIO_ACTIVE_HIGH>;/* marlin reset */
+		cp-rfctl-offset = <0x94>;		/* pinmux offset for gpio30 coex */
+		sprd,syscon-pin = <&pin_ctrl>;
+		vddcon-supply = <&vddcon>;
+		vddwifipa-supply = <&vddwifipa>;
+		clocks = <&clks CLK_AUX0>;
+		clock-names = "clk_aux0";
+		sprd,sdhci = <&sdio_wifi>;
+	};
+
+	i2c0: i2c@70500000 {
+		compatible = "sprd,sc9830-i2c";
+		reg = <0x70500000 0x1000>;
+		interrupts = <GIC_SPI 11 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_I2C0>;
+		clock-frequency = <400000>;
+		sprd,syscon-eb = <&ap_apb 0x0 0x100>;	/* APB_EB.I2C0_EB */
+		sprd,pull-up;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* rear camera; address from the stock HAL (g_s5k4ec_mipi_yuv_info) */
+		camera@56 {
+			compatible = "samsung,s5k4ecgx";
+			reg = <0x56>;
+			clocks = <&clks CLK_MM_EB>, <&clks CLK_SENSOR>;
+			clock-names = "mm", "mclk";
+			power-domains = <&pwrdms SC9830_PD_MM_TOP>;
+			vddio-supply = <&vddcamd>;
+			vdda-supply = <&vddcama>;
+			vddcore-supply = <&vddcamio>;
+			vddaf-supply = <&vddcammot>;
+			reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_LOW>;
+			powerdown-gpios = <&ap_gpio 46 GPIO_ACTIVE_LOW>;
+			orientation = <1>;	/* back */
+			rotation = <270>;
+
+			port {
+				s5k4ecgx_out: endpoint {
+					remote-endpoint = <&csi2_in0>;
+					data-lanes = <1 2>;
+				};
+			};
+		};
+
+		/* front camera; address from the stock HAL (g_sr259_mipi_raw_info) */
+		camera@30 {
+			compatible = "siliconfile,sr259";
+			reg = <0x30>;
+			clocks = <&clks CLK_MM_EB>, <&clks CLK_SENSOR>;
+			clock-names = "mm", "mclk";
+			power-domains = <&pwrdms SC9830_PD_MM_TOP>;
+			vddio-supply = <&vddcamd>;
+			vdda-supply = <&vddcama>;
+			vddcore-supply = <&vddcamio>;
+			reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_LOW>;
+			powerdown-gpios = <&ap_gpio 47 GPIO_ACTIVE_LOW>;
+			orientation = <0>;	/* front */
+			rotation = <90>;
+
+			port {
+				sr259_out: endpoint {
+					remote-endpoint = <&csi2_in1>;
+					data-lanes = <1>;
+				};
+			};
+		};
+	};
+
+	i2c1: i2c@70600000 {
+		compatible = "sprd,sc9830-i2c";
+		reg = <0x70600000 0x1000>;
+		interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_I2C1>;
+		clock-frequency = <100000>;
+		sprd,syscon-eb = <&ap_apb 0x0 0x200>;	/* APB_EB.I2C1_EB */
+		sprd,pull-up;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		touchscreen@48 {
+			compatible = "melfas,mip4_ts";
+			reg = <0x48>;
+			interrupts-extended = <&ap_gpio 142 IRQ_TYPE_LEVEL_LOW>;
+			vdd-supply = <&vddsim2>;
+			/* the controller reports upright-portrait coordinates
+			 * while the panel scans out rotated by 180 degrees
+			 * (stock ro.sf.hwrotation=180): report in the panel
+			 * frame so a compositor's 180 transform fixes both */
+			touchscreen-inverted-x;
+			touchscreen-inverted-y;
+		};
+	};
+
+	i2c2: i2c@70700000 {
+		compatible = "sprd,sc9830-i2c";
+		reg = <0x70700000 0x1000>;
+		interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_I2C2>;
+		clock-frequency = <100000>;
+		sprd,syscon-eb = <&ap_apb 0x0 0x400>;	/* APB_EB.I2C2_EB */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sm5701_chg: charger@49 {
+			compatible = "siliconmitus,sm5701-charger";
+			reg = <0x49>;
+			chgen-gpios = <&ap_gpio 215 GPIO_ACTIVE_HIGH>;
+			interrupts-extended = <&ap_gpio 92 IRQ_TYPE_EDGE_FALLING>;
+			extcon = <&muic>;
+		};
+	};
+
+	i2c3: i2c@70800000 {
+		compatible = "sprd,sc9830-i2c";
+		reg = <0x70800000 0x1000>;
+		interrupts = <GIC_SPI 14 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_I2C3>;
+		clock-frequency = <400000>;
+		sprd,syscon-eb = <&ap_apb 0x0 0x800>;	/* APB_EB.I2C3_EB (off at boot) */
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* ST K2HH = LIS2HH12 die */
+		accelerometer@1d {
+			compatible = "st,lis2hh12";
+			reg = <0x1d>;
+			vdd-supply = <&vdd_1v8>;
+			vddio-supply = <&vdd_1v8>;
+		};
+
+		proximity@28 {
+			compatible = "semtech,sx9306";
+			reg = <0x28>;
+			interrupts-extended = <&ap_gpio 141 IRQ_TYPE_EDGE_FALLING>;
+			vdd-supply = <&vdd_sar_2v8>;
+			vddio-supply = <&vdd_sar_1v8>;
+			semtech,prox-thresh = <7>;
+		};
+
+		proximity@29 {
+			compatible = "semtech,sx9306";
+			reg = <0x29>;
+			interrupts-extended = <&ap_gpio 139 IRQ_TYPE_EDGE_FALLING>;
+			vdd-supply = <&vdd_sar_2v8>;
+			vddio-supply = <&vdd_sar_1v8>;
+			semtech,prox-thresh = <10>;
+		};
+	};
+
+	usb_phy: phy@20e03020 {
+		compatible = "sprd,sc9830-usb-phy";
+		#phy-cells = <0>;
+		sprd,syscon-aon-apb = <&aon_apb>;
+		sprd,syscon-ap-ahb = <&ap_ahb>;
+		sprd,tune-value = <0x078e33>;
+	};
+
+	usb: usb@20200000 {
+		compatible = "sprd,sc9830-usb", "snps,dwc2";
+		reg = <0x20200000 0x1000>;
+		interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>;
+		phys = <&usb_phy>;
+		phy-names = "usb2-phy";
+		vusb_d-supply = <&vddusb>;
+		vusb_a-supply = <&vddusb>;
+		vbus-supply = <&sm5701_chg>;
+		dr_mode = "otg";
+		usb-role-switch;
+		role-switch-default-mode = "peripheral";
+	};
+
+	/* ---- v47: Phase 3A lifecycle/keys/thermal/backlight ----------------- */
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-power {
+			label = "Power";
+			gpios = <&pmic_eic 2 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_POWER>;
+			debounce-interval = <5>;
+			wakeup-source;
+		};
+
+		key-volumedown {
+			label = "Volume Down";
+			gpios = <&pmic_eic 10 GPIO_ACTIVE_HIGH>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <5>;
+			wakeup-source;
+		};
+	};
+
+	keypad@40250000 {
+		compatible = "sprd,sc9830-keypad";
+		reg = <0x40250000 0x1000>;
+		interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>;
+		sprd,syscon-aon-apb = <&aon_apb>;
+		keypad,num-rows = <2>;
+		keypad,num-columns = <3>;
+		linux,keymap = <
+			MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 2, KEY_LEFTMETA)
+		>;
+		linux,input-no-autorepeat;
+		wakeup-source;
+	};
+
+	i2c-touchkey {
+		compatible = "i2c-gpio";
+		sda-gpios = <&ap_gpio 53 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&ap_gpio 55 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		touchkey@20 {
+			compatible = "coreriver,tc350k-touchkey";
+			reg = <0x20>;
+			interrupts-extended = <&ap_gpio 90 IRQ_TYPE_LEVEL_LOW>;
+			vcc-supply = <&vddkpled>;
+			vdd-supply = <&vddkpled>;
+			vddio-supply = <&vdd_1v8>;
+			linux,keycodes = <KEY_F13 KEY_ESC>;
+		};
+	};
+
+	i2c-muic {
+		compatible = "i2c-gpio";
+		sda-gpios = <&ap_gpio 155 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&ap_gpio 154 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		muic: muic@14 {
+			compatible = "siliconmitus,sm5504-muic";
+			reg = <0x14>;
+			interrupts-extended = <&ap_gpio 52 IRQ_TYPE_LEVEL_LOW>;
+			usb-role-switch = <&usb>;
+		};
+	};
+
+	thm: thermal-sensor@402f0000 {
+		compatible = "sprd,sc9830-thermal";
+		reg = <0x402f0000 0x1000>;
+		sprd,syscon-aon-apb = <&aon_apb>;
+		#thermal-sensor-cells = <1>;
+	};
+
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <250>;
+			polling-delay = <1000>;
+			thermal-sensors = <&thm 0>;
+
+			trips {
+				cpu_alert0: cpu-alert0 {
+					temperature = <65000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				cpu_hot: cpu-hot {
+					temperature = <78000>;
+					hysteresis = <5000>;
+					type = "hot";
+				};
+
+				cpu_crit: cpu-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <1000>;
+			thermal-sensors = <&thm 1>;
+
+			trips {
+				gpu_alert0: gpu-alert0 {
+					temperature = <75000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				gpu_crit: gpu-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&gpu_alert0>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+
+	gpu_opp_table: gpu-opp-table {
+		compatible = "operating-points-v2";
+
+		opp-153600000 {
+			opp-hz = /bits/ 64 <153600000>;
+		};
+		opp-256000000 {
+			opp-hz = /bits/ 64 <256000000>;
+		};
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+		};
+		opp-512000000 {
+			opp-hz = /bits/ 64 <512000000>;
+		};
+		opp-614400000 {
+			opp-hz = /bits/ 64 <614400000>;
+		};
+	};
+
+	gpu: gpu@60000000 {
+		compatible = "arm,mali-400";
+		reg = <0x60000000 0x10000>;
+		interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "gp", "gpmmu", "pp0", "ppmmu0", "pp1",
+				  "ppmmu1", "pmu";
+		clocks = <&clks CLK_GPU_EB>, <&clks CLK_GPU>;
+		clock-names = "bus", "core";
+		assigned-clocks = <&clks CLK_GPU>;
+		assigned-clock-rates = <256000000>;
+		power-domains = <&pwrdms SC9830_PD_GPU_TOP>;
+		operating-points-v2 = <&gpu_opp_table>;
+		#cooling-cells = <2>;
+	};
+
+	/* DDR DFS through the PM_SYS ARM7: SMSG ring in IRAM1 + AON mailbox doorbell */
+	ap_mbox: syscon@400a0000 {
+		compatible = "sprd,sc9830-mailbox", "syscon";
+		reg = <0x400a0000 0x8100>;	/* send box + receive box at +0x8000 */
+	};
+
+	dmc: dmc@5000c000 {
+		compatible = "sprd,sc9830-dmc";
+		reg = <0x5000c000 0x1000>;
+		sprd,doorbell = <&ap_mbox>;
+		reg-names = "smsg";
+	};
+
+	display: display@20800000 {
+		compatible = "sprd,sc9830-dispc";
+		reg = <0x20800000 0x1000>,
+		      <0x21800000 0x1000>;
+		reg-names = "dispc", "dsi";
+		interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_DISPC0>, <&clks CLK_DISPC0_DBI>,
+			 <&clks CLK_DISPC0_DPI>, <&clks CLK_DISP_EMC>,
+			 <&clks CLK_DSI_EB>;
+		clock-names = "dispc", "dbi", "dpi", "emc", "dsi";
+		reset-gpios = <&ap_gpio 50 GPIO_ACTIVE_LOW>;
+		vci-supply = <&vddsim1>;
+		sprd,dmc = <&dmc>;
+	};
+
+	backlight@21800000 {
+		compatible = "sprd,sc9830-dsi-backlight";
+		reg = <0x21800000 0x1000>;
+		sprd,syscon-ap-ahb = <&ap_ahb>;
+		status = "disabled";
+	};
+
+	/*
+	 * Phase 6.1 M6: 23 KiB audio IRAM window (vendor __hardware-sc9630.h
+	 * SPRD_IRAM2_PHYS = 0x50002000, size 0x5c00). Disjoint from IRAM0
+	 * 0x00000f8c reboot magic, scproc 0x50001000, and PM_SYS SMSG 0x5000c000.
+	 */
+	audio_iram: sram@50002000 {
+		compatible = "mmio-sram";
+		reg = <0x50002000 0x5c00>;
+	};
+
+	/* Phase 6.1: VBC r2p0 (one FIFO + DMA request per channel) */
+	vbc: audio-controller@40020000 {
+		compatible = "sprd,sc9830-vbc";
+		reg = <0x40020000 0x3000>;
+		#sound-dai-cells = <0>;
+		sprd,syscon-aon-apb = <&aon_apb>;
+		sprd,syscon-pin-ctrl = <&pin_ctrl>;
+	};
+
+	/* sprd-pcm-dma: AP DMA requests 29/30 (VB DA0/DA1), 31/32 (VB AD0/AD1) */
+	pcm_dma: pcm-dma {
+		compatible = "sprd,pcm-platform";
+		dmas = <&ap_dma 29>, <&ap_dma 30>, <&ap_dma 31>, <&ap_dma 32>;
+		dma-names = "da0", "da1", "ad0", "ad1";
+		iram = <&audio_iram>;
+		#sound-dai-cells = <0>;
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "sc9830-sc2723";
+		simple-audio-card,widgets = "Speaker", "Speaker",
+					    "Headphone", "Headphones",
+					    "Microphone", "Internal Mic",
+					    "Microphone", "Headset Mic";
+		simple-audio-card,routing = "Speaker", "SPK",
+					    "Headphones", "HP",
+					    "MIC", "Internal Mic",
+					    "HPMIC", "Headset Mic";
+
+		simple-audio-card,dai-link@0 {
+			reg = <0>;
+			cpu {
+				sound-dai = <&vbc>;
+			};
+			plat {
+				sound-dai = <&pcm_dma>;
+			};
+			codec {
+				sound-dai = <&sc2723_codec>;
+			};
+		};
+	};
+
+	ap_dma: dma-controller@20100000 {
+		compatible = "sprd,sc9830-dma";
+		reg = <0x20100000 0x4000>;
+		interrupts = <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		dma-channels = <32>;
+		clocks = <&clks CLK_AP_DMA>;
+		clock-names = "enable";
+	};
+
+	aon_dma: dma-controller@40100000 {
+		compatible = "sprd,sc9830-dma";
+		reg = <0x40100000 0x4000>,
+		      <0x71600000 0x1000>;
+		interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		dma-channels = <32>;
+		clocks = <&clks CLK_AON_DMA>;
+		clock-names = "enable";
+		sprd,syscon-aon-apb = <&aon_apb>;
+		/* SharkL AON DMA masters AON IRAM/peripherals only (no LPDDR3 port) */
+		sprd,no-ddr-memcpy;
+	};
+
+	iommu_gsp: iommu@20b00000 {
+		compatible = "sprd,sc9830-iommu";
+		reg = <0x20b00000 0x8000>,
+		      <0x20b08000 0x1000>;
+		sprd,iova-base = <0x10000000>;
+		sprd,iova-size = <0x02000000>;
+		clocks = <&clks CLK_GSP_EMC>, <&clks CLK_GSP>;
+		clock-names = "emc", "gsp";
+		#iommu-cells = <0>;
+	};
+
+	gsp: gsp@20a00000 {
+		compatible = "sprd,sc9830-gsp";
+		reg = <0x20a00000 0x1000>;
+		interrupts = <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_GSP>, <&clks CLK_GSP_EMC>;
+		clock-names = "gsp", "emc";
+		assigned-clocks = <&clks CLK_GSP>;
+		assigned-clock-parents = <&clks CLK_256M>;
+		sprd,syscon-ap-ahb = <&ap_ahb>;
+		iommus = <&iommu_gsp>;
+	};
+
+	iommu_mm: iommu@60f00000 {
+		compatible = "sprd,sc9830-iommu";
+		reg = <0x60f00000 0x20000>,
+		      <0x60f20000 0x1000>;
+		sprd,iova-base = <0x20000000>;
+		sprd,iova-size = <0x08000000>;
+		clocks = <&clks CLK_MM_EB>, <&clks CLK_MMU>;
+		clock-names = "mm_eb", "mmu";
+		power-domains = <&pwrdms SC9830_PD_MM_TOP>;
+		#iommu-cells = <0>;
+	};
+
+	csi2: csi@60c00000 {
+		compatible = "sprd,sc9830-csi2";
+		reg = <0x60c00000 0x1000>;
+		interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "err1", "err2";
+		clocks = <&clks CLK_MM_EB>, <&clks CLK_CSI>, <&clks CLK_DCAM_MIPI>;
+		clock-names = "mm_eb", "csi", "dcam_mipi";
+		sprd,syscon-aon-apb = <&aon_apb>;
+		sprd,syscon-mm-ahb = <&mm_ahb>;
+		power-domains = <&pwrdms SC9830_PD_MM_TOP>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				csi2_in0: endpoint {
+					remote-endpoint = <&s5k4ecgx_out>;
+					data-lanes = <1 2>;
+					sprd,phy-id = <1>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				csi2_in1: endpoint {
+					remote-endpoint = <&sr259_out>;
+					data-lanes = <1>;
+					sprd,phy-id = <2>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+				csi2_out: endpoint {
+					remote-endpoint = <&dcam_in>;
+				};
+			};
+		};
+	};
+
+	dcam: camera@60800000 {
+		compatible = "sprd,sc9830-dcam";
+		reg = <0x60800000 0x1000>;
+		interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clks CLK_MM_EB>, <&clks CLK_MM_AHB>, <&clks CLK_DCAM>;
+		clock-names = "mm_eb", "mm_ahb", "dcam";
+		sprd,syscon-mm-ahb = <&mm_ahb>;
+		power-domains = <&pwrdms SC9830_PD_MM_TOP>;
+		iommus = <&iommu_mm>;
+
+		port {
+			dcam_in: endpoint {
+				remote-endpoint = <&csi2_out>;
+			};
+		};
+	};
+
+	vpu: video-codec@62100000 {
+		compatible = "sprd,sc9830-coda7l";
+		reg = <0x62100000 0x4000>,
+		      <0x62000000 0x1000>;
+		interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "bit";
+		clocks = <&clks CLK_CODEC_EB>, <&clks CLK_CODA7_AXI>,
+			 <&clks CLK_CODA7_CC>, <&clks CLK_CODA7_APB>;
+		clock-names = "eb", "ahb", "per", "apb";
+		power-domains = <&pwrdms SC9830_PD_CODEC_TOP>;
+		iommus = <&iommu_mm>;
+	};
+};

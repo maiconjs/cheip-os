@@ -1,0 +1,196 @@
+From: SM-T285M Cheip-OS Port <gtexslte-port>
+Subject: [PATCH] ARM: dts: sprd-sc9830i-gtexslte: add disable-wp on microSD slot
+
+The Samsung SM-T285M microSD socket (sd@20300000 / mmc1) has no mechanical
+write-protect switch, so SDHCI_PRESENT_STATE BIT(19) stays low (0x01f00000)
+and Linux marks mmcblk1 read-only. Add disable-wp; so Cheip-OS on mmcblk1p1
+mounts read-write cleanly.
+
+diff --git a/arch/arm/boot/dts/unisoc/sprd-sc9830i-gtexslte.dts b/arch/arm/boot/dts/unisoc/sprd-sc9830i-gtexslte.dts
+index 89337ca31..7b01f3143 100644
+--- a/arch/arm/boot/dts/unisoc/sprd-sc9830i-gtexslte.dts
++++ b/arch/arm/boot/dts/unisoc/sprd-sc9830i-gtexslte.dts
+@@ -21,6 +21,7 @@ / {
+ 	aliases {
+ 		serial0 = &uart0;
+ 		serial1 = &uart1;
++		serial3 = &uart3;
+ 		i2c0 = &i2c0;
+ 		i2c1 = &i2c1;
+ 		i2c2 = &i2c2;
+@@ -31,7 +32,7 @@ aliases {
+ 	};
+ 
+ 	chosen {
+-		bootargs = "console=tty0 fbcon=rotate:2 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=3 oops=panic";
++		bootargs = "console=tty0 fbcon=rotate:2 fbcon=font:TER16x32 quiet splash loglevel=3 vt.global_cursor_default=0 clk_ignore_unused pd_ignore_unused";
+ 	};
+ 
+ 	memory@80000000 {
+@@ -260,8 +261,8 @@ aon_clk: syscon@402d0000 {
+ 		reg = <0x402d0000 0x1000>;
+ 	};
+ 
+-	pin_ctrl: syscon@402a0000 {
+-		compatible = "syscon";
++	pinctrl: pin_ctrl: pinctrl@402a0000 {
++		compatible = "sprd,sc9830-pinctrl", "syscon";
+ 		reg = <0x402a0000 0x1000>;
+ 	};
+ 
+@@ -329,6 +330,24 @@ vdd_sdio_wifi: regulator-sdio-wifi {
+ 		regulator-boot-on;
+ 	};
+ 
++	vdd_sar_2v8: regulator-sar-2v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "vdd_sar_2v8";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		gpio = <&ap_gpio 4 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	vdd_sar_1v8: regulator-sar-1v8 {
++		compatible = "regulator-fixed";
++		regulator-name = "vdd_sar_1v8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&ap_gpio 5 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
+ 	hwspinlock1: hwspinlock@40060000 {
+ 		compatible = "sprd,sc9830-hwspinlock";
+ 		reg = <0x40060000 0x1000>;
+@@ -353,6 +372,24 @@ uart1: serial@70100000 {
+ 		clock-names = "uart";
+ 	};
+ 
++	uart3: serial@70300000 {
++		compatible = "sprd,sc9836-uart";
++		reg = <0x70300000 0x1000>;
++		interrupts = <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&clks CLK_UART3>, <&ext_26m>, <&clks CLK_UART3>;
++		clock-names = "uart", "source", "enable";
++
++		gnss {
++			compatible = "lsi,s5n6420";
++			current-speed = <115200>;
++			vcc-supply = <&vddsdio>;
++			clocks = <&clks CLK_AUX0>;
++			clock-names = "clk_aux0";
++			pwr-en-gpios = <&ap_gpio 11 GPIO_ACTIVE_HIGH>;
++			reset-gpios = <&ap_gpio 10 GPIO_ACTIVE_LOW>;
++		};
++	};
++
+ 	/* ---- v36: drivers for a graphical boot ---------------------------- */
+ 
+ 	/* AP GPIO: same layout as SC9860 (16 banks x 16, 0x80 stride),
+@@ -529,6 +566,11 @@ fuel-gauge@500 {
+ 				sprd,syscon-aon-apb = <&aon_apb>;
+ 				power-supplies = <&sm5701_chg>;
+ 			};
++
++			vibrator@8f8 {
++				compatible = "sprd,sc2723-vibrator";
++				reg = <0x8f8>;
++			};
+ 		};
+ 	};
+ 
+@@ -565,6 +607,7 @@ sd: mmc@20300000 {
+ 		vmmc-supply = <&vddsdcore>;
+ 		vqmmc-supply = <&vddsdio>;
+ 		cap-sd-highspeed;
++		disable-wp;
+ 		no-1-8-v;
+ 		no-mmc;
+ 		no-sdio;
+@@ -727,6 +770,24 @@ accelerometer@1d {
+ 			vdd-supply = <&vdd_1v8>;
+ 			vddio-supply = <&vdd_1v8>;
+ 		};
++
++		proximity@28 {
++			compatible = "semtech,sx9306";
++			reg = <0x28>;
++			interrupts-extended = <&ap_gpio 141 IRQ_TYPE_EDGE_FALLING>;
++			vdd-supply = <&vdd_sar_2v8>;
++			vddio-supply = <&vdd_sar_1v8>;
++			semtech,prox-thresh = <7>;
++		};
++
++		proximity@29 {
++			compatible = "semtech,sx9306";
++			reg = <0x29>;
++			interrupts-extended = <&ap_gpio 139 IRQ_TYPE_EDGE_FALLING>;
++			vdd-supply = <&vdd_sar_2v8>;
++			vddio-supply = <&vdd_sar_1v8>;
++			semtech,prox-thresh = <10>;
++		};
+ 	};
+ 
+ 	usb_phy: phy@20e03020 {
+@@ -737,7 +798,7 @@ usb_phy: phy@20e03020 {
+ 		sprd,tune-value = <0x078e33>;
+ 	};
+ 
+-	usb@20200000 {
++	usb: usb@20200000 {
+ 		compatible = "sprd,sc9830-usb", "snps,dwc2";
+ 		reg = <0x20200000 0x1000>;
+ 		interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>;
+@@ -745,7 +806,10 @@ usb@20200000 {
+ 		phy-names = "usb2-phy";
+ 		vusb_d-supply = <&vddusb>;
+ 		vusb_a-supply = <&vddusb>;
+-		dr_mode = "peripheral";
++		vbus-supply = <&sm5701_chg>;
++		dr_mode = "otg";
++		usb-role-switch;
++		role-switch-default-mode = "peripheral";
+ 	};
+ 
+ 	/* ---- v47: Phase 3A lifecycle/keys/thermal/backlight ----------------- */
+@@ -817,6 +881,7 @@ muic: muic@14 {
+ 			compatible = "siliconmitus,sm5504-muic";
+ 			reg = <0x14>;
+ 			interrupts-extended = <&ap_gpio 52 IRQ_TYPE_LEVEL_LOW>;
++			usb-role-switch = <&usb>;
+ 		};
+ 	};
+ 
+@@ -965,12 +1030,23 @@ backlight@21800000 {
+ 		status = "disabled";
+ 	};
+ 
++	/*
++	 * Phase 6.1 M6: 23 KiB audio IRAM window (vendor __hardware-sc9630.h
++	 * SPRD_IRAM2_PHYS = 0x50002000, size 0x5c00). Disjoint from IRAM0
++	 * 0x00000f8c reboot magic, scproc 0x50001000, and PM_SYS SMSG 0x5000c000.
++	 */
++	audio_iram: sram@50002000 {
++		compatible = "mmio-sram";
++		reg = <0x50002000 0x5c00>;
++	};
++
+ 	/* Phase 6.1: VBC r2p0 (one FIFO + DMA request per channel) */
+ 	vbc: audio-controller@40020000 {
+ 		compatible = "sprd,sc9830-vbc";
+ 		reg = <0x40020000 0x3000>;
+ 		#sound-dai-cells = <0>;
+ 		sprd,syscon-aon-apb = <&aon_apb>;
++		sprd,syscon-pin-ctrl = <&pin_ctrl>;
+ 	};
+ 
+ 	/* sprd-pcm-dma: AP DMA requests 29/30 (VB DA0/DA1), 31/32 (VB AD0/AD1) */
+@@ -978,6 +1054,7 @@ pcm_dma: pcm-dma {
+ 		compatible = "sprd,pcm-platform";
+ 		dmas = <&ap_dma 29>, <&ap_dma 30>, <&ap_dma 31>, <&ap_dma 32>;
+ 		dma-names = "da0", "da1", "ad0", "ad1";
++		iram = <&audio_iram>;
+ 		#sound-dai-cells = <0>;
+ 	};
+ 

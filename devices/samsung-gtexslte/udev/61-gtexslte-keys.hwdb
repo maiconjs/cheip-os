@@ -1,0 +1,6 @@
+# Samsung Galaxy Tab A 7.0 (SM-T285M): the physical Home key sits in the
+# SC9830 keypad matrix as row 0 / column 2 (scancode 2), mapped to KEY_LEFTMETA
+# by the device tree. Cheip OS (and Android) expect KEY_HOMEPAGE.
+# The capacitive Back/Menu keys (tm2-touchkey) already send KEY_BACK/KEY_MENU.
+evdev:name:sc9830-keypad:*
+ KEYBOARD_KEY_2=homepage

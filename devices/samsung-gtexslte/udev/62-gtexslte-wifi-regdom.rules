@@ -1,0 +1,4 @@
+# Samsung Galaxy Tab A 7.0 (SM-T285M, Latin America): Android sends country BR to the
+# SC2331 Wi-Fi firmware; with no hint Linux stays on the world domain "00".
+# The user hint stays in cfg80211, so every new phy (marlin-recover) gets BR too.
+ACTION=="add", SUBSYSTEM=="ieee80211", RUN+="/usr/sbin/iw reg set BR"

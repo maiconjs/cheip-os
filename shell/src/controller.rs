@@ -717,6 +717,35 @@ pub fn on_key(k: crate::keys::Key) {
         }
         crate::keys::Key::VolumeUp => volume_step(&ui, &mut s, 1),
         crate::keys::Key::VolumeDown => volume_step(&ui, &mut s, -1),
+        crate::keys::Key::Home if s.screen_off => {
+            let live = s.live;
+            s.screen_off = false;
+            drop(s);
+            crate::keys::touch_activity();
+            ui.global::<Shell>().set_screen_off(false);
+            crate::ctl_bright::screen_on();
+            if live {
+                sys::set_screen(true);
+                std::thread::spawn(|| { sys::helper(&["ui", "on"]); });
+            }
+            #[cfg(feature = "native")]
+            crate::ctl_wl::screen(&ui, true);
+            STANDBY.with(|x| *x.borrow_mut() = None);
+            crate::feedback::vibrate(15);
+        }
+        crate::keys::Key::Home | crate::keys::Key::Back | crate::keys::Key::Recents => {
+            if s.screen_off || ui.global::<Shell>().get_screen() == ScreenId::Lock {
+                return;
+            }
+            drop(s);
+            crate::feedback::vibrate(15);
+            match k {
+                crate::keys::Key::Home => ui.invoke_nav_home(),
+                crate::keys::Key::Back => ui.invoke_nav_back(),
+                crate::keys::Key::Recents => ui.invoke_nav_recents(),
+                _ => unreachable!(),
+            }
+        }
         crate::keys::Key::PowerLong => {
             if s.ring_timer.is_some() {
                 stop_ring(&mut s);
