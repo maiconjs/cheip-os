@@ -2115,47 +2115,53 @@ fn capture_app(ui: &AppWindow) {
     if w < 3 || h < 3 {
         return;
     }
-    let (tw, th) = (w / 3, h / 3);
-    let src = buf.as_slice();
-    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
-    let dst = out.make_mut_slice();
-    for y in 0..th {
-        for x in 0..tw {
-            // average of a 2x2 block inside each 3x3 cell: smooth enough, cheap
-            let (sx, sy) = (x * 3, y * 3);
-            let p = |dx: usize, dy: usize| src[(sy + dy) * w + sx + dx];
-            let (a, b, c, d) = (p(0, 0), p(1, 0), p(0, 1), p(1, 1));
-            let avg = |f: fn(&slint::Rgba8Pixel) -> u8| ((f(&a) as u16 + f(&b) as u16 + f(&c) as u16 + f(&d) as u16) / 4) as u8;
-            dst[y * tw + x] = slint::Rgba8Pixel { r: avg(|p| p.r), g: avg(|p| p.g), b: avg(|p| p.b), a: 255 };
+    crate::bg(move || {
+        let (tw, th) = (w / 3, h / 3);
+        let src = buf.as_slice();
+        let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(tw as u32, th as u32);
+        let dst = out.make_mut_slice();
+        for y in 0..th {
+            for x in 0..tw {
+                // average of a 2x2 block inside each 3x3 cell: smooth enough, cheap
+                let (sx, sy) = (x * 3, y * 3);
+                let p = |dx: usize, dy: usize| src[(sy + dy) * w + sx + dx];
+                let (a, b, c, d) = (p(0, 0), p(1, 0), p(0, 1), p(1, 1));
+                let avg = |f: fn(&slint::Rgba8Pixel) -> u8| ((f(&a) as u16 + f(&b) as u16 + f(&c) as u16 + f(&d) as u16) / 4) as u8;
+                dst[y * tw + x] = slint::Rgba8Pixel { r: avg(|p| p.r), g: avg(|p| p.g), b: avg(|p| p.b), a: 255 };
+            }
         }
-    }
-    // a black read back (the GPU gave nothing, or an outside app drawn by
-    // the compositor): no picture, the card shows the app's icon instead
-    let lit = out.as_slice().iter().step_by(7).filter(|p| p.r as u16 + p.g as u16 + p.b as u16 > 30).count();
-    // the last picture, for diagnosis over the cable (small PPM in /tmp),
-    // written on its own thread: a file write here stalled the start of
-    // the closing gesture
-    {
-        let rgb: Vec<u8> = out.as_slice().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-        crate::bg(move || {
+        // a black read back (the GPU gave nothing, or an outside app drawn by
+        // the compositor): no picture, the card shows the app's icon instead
+        let lit = out.as_slice().iter().step_by(7).filter(|p| p.r as u16 + p.g as u16 + p.b as u16 > 30).count();
+        {
+            static SHOT_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SHOT_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 {
+                eprintln!("recents: picture of {id} {w}x{h}, lit {}%", lit * 7 * 100 / (tw * th).max(1));
+            }
+            let rgb: Vec<u8> = out.as_slice().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
             let mut f = format!("P6\n{tw} {th}\n255\n").into_bytes();
             f.extend_from_slice(&rgb);
             let _ = std::fs::write("/tmp/cheip-shot.ppm", f);
-        });
-        thread_local! { static SHOT_LOGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
-        if SHOT_LOGS.with(|c| { let n = c.get(); c.set(n + 1); n < 5 }) {
-            eprintln!("recents: picture of {id} {w}x{h}, lit {}%", lit * 7 * 100 / (tw * th).max(1));
         }
-    }
-    if lit * 7 < tw * th / 50 {
-        SHOTS.with(|m| m.borrow_mut().remove(&id));
-        g.set_has_app_shot(false);
-        return;
-    }
-    let img = slint::Image::from_rgba8(out);
-    g.set_app_shot(img.clone());
-    g.set_has_app_shot(true);
-    SHOTS.with(|m| m.borrow_mut().insert(id, img));
+        let valid = lit * 7 >= tw * th / 50;
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_handle() else { return };
+            let g = ui.global::<Shell>();
+            if !valid {
+                SHOTS.with(|m| m.borrow_mut().remove(&id));
+                if g.get_app_id().as_str() == id {
+                    g.set_has_app_shot(false);
+                }
+                return;
+            }
+            let img = slint::Image::from_rgba8(out);
+            SHOTS.with(|m| m.borrow_mut().insert(id.clone(), img.clone()));
+            if g.get_app_id().as_str() == id {
+                g.set_app_shot(img);
+                g.set_has_app_shot(true);
+            }
+        });
+    });
 }
 
 pub fn push_recents(ui: &AppWindow, st: &State) {

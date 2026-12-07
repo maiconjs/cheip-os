@@ -301,6 +301,16 @@ fn smooth_soc(target: i32, charging: bool, plugged: bool) -> i32 {
 /// Battery voltage in mV from the PMIC ADC: vbat if present, else VPH_PWR
 /// (channel 7 on pm8226, the system rail fed straight by the battery)
 pub fn vbat_mv() -> Option<i32> {
+    for d in class_dirs("power_supply") {
+        if read_trim(d.join("type")).as_deref() == Some("Battery") {
+            if let Some(raw) = read_trim(d.join("voltage_now")).and_then(|v| v.parse::<i64>().ok()) {
+                let mv = if raw > 100_000 { raw / 1000 } else { raw };
+                if (2500..5000).contains(&mv) {
+                    return Some(mv as i32);
+                }
+            }
+        }
+    }
     for d in fs::read_dir("/sys/bus/iio/devices").ok()?.flatten() {
         let vadc = read_trim(d.path().join("name")).map(|n| n.contains("vadc") || n.contains("adc@3100")).unwrap_or(false);
         // pm8226 VADC: channel 6 is VBAT_SNS, the battery itself (channel 7,
@@ -971,7 +981,7 @@ fn usb_diag() -> String {
     let bound = fs::read_dir("/sys/kernel/config/usb_gadget")
         .map(|it| it.flatten().filter_map(|g| read_trim(g.path().join("UDC")).map(|u| format!("{}:{}", g.file_name().to_string_lossy(), u))).collect::<Vec<_>>().join(","))
         .unwrap_or_else(|_| "no configfs".into());
-    let usbin = class_dirs("power_supply").iter().find(|d| d.ends_with("smbb-usbin")).and_then(|d| read_trim(d.join("online"))).unwrap_or_default();
+    let usbin = class_dirs("power_supply").iter().find(|d| d.ends_with("smbb-usbin") || read_trim(d.join("type")).as_deref() == Some("USB")).and_then(|d| read_trim(d.join("online"))).unwrap_or_default();
     format!("usb udc[{udc}] gadget[{bound}] vbus {usbin}")
 }
 
@@ -1249,14 +1259,17 @@ pub fn volume() -> Option<f32> {
 
 /// The volume control of the current output: Master on a sound card, the
 /// headphones' own A2DP control when the sound goes to Bluetooth (bluealsa)
-fn mixer_control() -> Option<String> {
-    let out = Command::new("amixer").arg("scontrols").output().ok()?;
-    let names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+fn mixer_names() -> Vec<String> {
+    let Ok(out) = Command::new("amixer").arg("scontrols").output() else { return vec![] };
+    String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.split_once('\'').map(|(_, r)| r.rsplit_once('\'').map(|(n, _)| n.to_string()).unwrap_or_default()))
         .filter(|n| !n.is_empty())
-        .collect();
-    pick_control(&names)
+        .collect()
+}
+
+fn mixer_control() -> Option<String> {
+    pick_control(&mixer_names())
 }
 
 pub fn pick_control(names: &[String]) -> Option<String> {
@@ -1318,7 +1331,26 @@ pub fn set_volume(v: f32) {
         }
         return;
     }
-    run("amixer", &["-q", "-M", "set", &ctl, &format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round())]);
+    let pct = format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round());
+    run("amixer", &["-q", "-M", "set", &ctl, &pct]);
+    if ctl == "Speaker" && mixer_names().iter().any(|n| n == "Headphone") {
+        run("amixer", &["-q", "-M", "set", "Headphone", &pct]);
+    }
+}
+
+/// Switch ALSA UCM2 output/mic route on sc9830-sc2723 when the 3.5 mm jack changes
+pub fn set_audio_route(headphones: bool, headset_mic: bool) {
+    let cards = fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    if !cards.contains("sc9830-sc2723") {
+        return;
+    }
+    std::thread::spawn(move || {
+        let out_dev = if headphones { "Headphones" } else { "Speaker" };
+        let mic_dev = if headset_mic { "Headset" } else { "Mic" };
+        let _ = Command::new("alsaucm")
+            .args(["-c", "sc9830-sc2723", "set", "_verb", "HiFi", "set", "_enadev", out_dev, "set", "_enadev", mic_dev])
+            .status();
+    });
 }
 
 // ---------- Bluetooth ----------

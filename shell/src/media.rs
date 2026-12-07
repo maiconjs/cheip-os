@@ -171,13 +171,23 @@ pub fn file_uri(p: &Path) -> Option<String> {
 /// Coda video: videoconvert ! videoscale ! RGBA largo `width` ! appsink
 pub fn video_branch(width: Option<u32>) -> Result<(gst::Bin, gst_app::AppSink), String> {
     let bin = gst::Bin::new();
-    let conv = gst::ElementFactory::make("videoconvert").build().map_err(|e| e.to_string())?;
-    let scale = gst::ElementFactory::make("videoscale").build().map_err(|e| e.to_string())?;
     let mut caps = gst::Caps::builder("video/x-raw").field("format", "RGBA").field("pixel-aspect-ratio", gst::Fraction::new(1, 1));
     if let Some(w) = width {
         caps = caps.field("width", w as i32);
     }
     let sink = gst_app::AppSink::builder().caps(&caps.build()).max_buffers(2).drop(true).build();
+    // Prefer HW 2D converter/scaler (e.g. sprd-gsp v4l2convert) when available
+    if std::env::var("GST_DISABLE_V4L2_CONVERT").as_deref() != Ok("1") {
+        if let Ok(hw) = gst::ElementFactory::make("v4l2convert").build() {
+            bin.add_many([&hw, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+            gst::Element::link_many([&hw, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+            let pad = hw.static_pad("sink").ok_or("pad")?;
+            bin.add_pad(&gst::GhostPad::with_target(&pad).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            return Ok((bin, sink));
+        }
+    }
+    let conv = gst::ElementFactory::make("videoconvert").build().map_err(|e| e.to_string())?;
+    let scale = gst::ElementFactory::make("videoscale").build().map_err(|e| e.to_string())?;
     bin.add_many([&conv, &scale, sink.upcast_ref()]).map_err(|e| e.to_string())?;
     gst::Element::link_many([&conv, &scale, sink.upcast_ref()]).map_err(|e| e.to_string())?;
     let pad = conv.static_pad("sink").ok_or("pad")?;

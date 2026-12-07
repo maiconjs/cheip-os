@@ -126,6 +126,35 @@ pub(crate) fn runtime_rotation() -> Option<RenderingRotation> {
     }
 }
 
+fn base_rotation_deg() -> u32 {
+    static BASE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| match std::env::var("SLINT_KMS_ROTATION").as_deref() {
+        Ok("90") => 90,
+        Ok("180") => 180,
+        Ok("270") => 270,
+        _ => 0,
+    })
+}
+
+/// Touch coordinate transform relative to the initial panel orientation (`SLINT_KMS_ROTATION`).
+pub(crate) fn touch_rotation() -> RenderingRotation {
+    let Some(rt) = runtime_rotation() else {
+        return RenderingRotation::NoRotation;
+    };
+    let rt_deg = match rt {
+        RenderingRotation::NoRotation => 0,
+        RenderingRotation::Rotate90 => 90,
+        RenderingRotation::Rotate180 => 180,
+        RenderingRotation::Rotate270 => 270,
+    };
+    match (rt_deg + 360 - base_rotation_deg()) % 360 {
+        90 => RenderingRotation::Rotate90,
+        180 => RenderingRotation::Rotate180,
+        270 => RenderingRotation::Rotate270,
+        _ => RenderingRotation::NoRotation,
+    }
+}
+
 impl RenderingRotation {
     /// Touch point on the unrotated screen (logical units, screen w x h) to
     /// the rotated window

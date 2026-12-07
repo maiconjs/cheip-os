@@ -161,7 +161,7 @@ export component AppWindow inherits Window {
     public function nav-recents() {
         if (!root.unlocked) { return; }
         Shell.controls-open = false;
-        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
+        if (Shell.screen == ScreenId.switcher && !Shell.app-open) { Shell.screen = ScreenId.home; }
         else { rotwrap.into-switcher(); }
     }
 

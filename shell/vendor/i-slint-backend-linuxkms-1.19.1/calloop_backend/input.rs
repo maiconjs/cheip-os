@@ -362,8 +362,8 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                 }
                 input::Event::Touch(touch_event) => match touch_event {
                     input::event::TouchEvent::Down(touch_down_event) => {
-                        // Cheip OS: the touch panel stays portrait, the window turns
-                        let rot = crate::display::runtime_rotation().unwrap_or_default();
+                        // Cheip OS: the touch panel stays aligned with initial orientation, the window turns
+                        let rot = crate::display::touch_rotation();
                         let (pw, ph) = portrait(rot, screen_size.width, screen_size.height);
                         let (tx, ty) = rot.screen_to_window(
                             touch_down_event.x_transformed(pw as u32) as f32,
@@ -396,8 +396,8 @@ impl<'a> calloop::EventSource for LibInputHandler<'a> {
                         }));
                     }
                     input::event::TouchEvent::Motion(touch_motion_event) => {
-                        // Cheip OS: the touch panel stays portrait, the window turns
-                        let rot = crate::display::runtime_rotation().unwrap_or_default();
+                        // Cheip OS: the touch panel stays aligned with initial orientation, the window turns
+                        let rot = crate::display::touch_rotation();
                         let (pw, ph) = portrait(rot, screen_size.width, screen_size.height);
                         let (tx, ty) = rot.screen_to_window(
                             touch_motion_event.x_transformed(pw as u32) as f32,

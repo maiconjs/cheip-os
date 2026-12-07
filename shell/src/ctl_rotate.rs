@@ -134,7 +134,16 @@ fn turn(ui: &AppWindow, deg: u32) {
         delta += 360;
     }
     #[cfg(feature = "device")]
-    i_slint_backend_linuxkms::set_runtime_rotation(deg);
+    {
+        static BASE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let base = *BASE.get_or_init(|| match std::env::var("SLINT_KMS_ROTATION").as_deref() {
+            Ok("90") => 90,
+            Ok("180") => 180,
+            Ok("270") => 270,
+            _ => 0,
+        });
+        i_slint_backend_linuxkms::set_runtime_rotation((deg + base) % 360);
+    }
     let sh = ui.global::<Shell>();
     sh.set_landscape(deg == 90 || deg == 270);
     // the new layout starts turned back to where the old one was, smaller

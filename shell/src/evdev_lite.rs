@@ -8,7 +8,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 pub const EV_KEY: u16 = 0x01;
+pub const EV_SW: u16 = 0x05;
 pub const EV_FF: u16 = 0x15;
+pub const SW_HEADPHONE_INSERT: u16 = 0x02;
+pub const SW_MICROPHONE_INSERT: u16 = 0x04;
 pub const FF_RUMBLE: u16 = 0x50;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
@@ -80,6 +83,18 @@ impl Device {
 
     pub fn has_key(&self, code: u16) -> bool {
         Self::has(&self.bits(EV_KEY), code)
+    }
+
+    pub fn has_sw(&self, code: u16) -> bool {
+        Self::has(&self.bits(EV_SW), code)
+    }
+
+    pub fn get_sw(&self, code: u16) -> bool {
+        let mut buf = [0u8; 16];
+        // EVIOCGSW(len)
+        let req = ioc(2, 0x1b, buf.len());
+        let n = unsafe { libc::ioctl(self.file.as_raw_fd(), req as _, buf.as_mut_ptr()) };
+        n >= 0 && Self::has(&buf, code)
     }
 
     pub fn has_rumble(&self) -> bool {

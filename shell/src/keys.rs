@@ -45,9 +45,51 @@ pub fn touch_activity() {
 
 #[cfg(feature = "native")]
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
-    use crate::evdev_lite::{enumerate, EV_KEY, KEY_BACK, KEY_HOMEPAGE, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
+    use crate::evdev_lite::{
+        enumerate, EV_KEY, EV_SW, KEY_BACK, KEY_HOMEPAGE, KEY_MENU, KEY_POWER, KEY_VOLUMEDOWN,
+        KEY_VOLUMEUP, SW_HEADPHONE_INSERT, SW_MICROPHONE_INSERT,
+    };
     touch_activity();
     for mut dev in enumerate() {
+        if dev.has_sw(SW_HEADPHONE_INSERT) {
+            let has_mic_sw = dev.has_sw(SW_MICROPHONE_INSERT);
+            let mut hp = dev.get_sw(SW_HEADPHONE_INSERT);
+            let mut mic = has_mic_sw && dev.get_sw(SW_MICROPHONE_INSERT);
+            if hp {
+                crate::system::set_audio_route(true, mic);
+            }
+            let on_key = on_key.clone();
+            let _ = std::thread::Builder::new().name("headset-jack".into()).spawn(move || loop {
+                let Ok(events) = dev.read_events() else { return };
+                let mut sw_changed = false;
+                for ev in events {
+                    if ev.kind == EV_SW {
+                        match ev.code {
+                            SW_HEADPHONE_INSERT => {
+                                hp = ev.value != 0;
+                                sw_changed = true;
+                            }
+                            SW_MICROPHONE_INSERT => {
+                                mic = ev.value != 0;
+                                sw_changed = true;
+                            }
+                            _ => {}
+                        }
+                    } else if ev.kind == EV_KEY && ev.value != 0 {
+                        touch_activity();
+                        match ev.code {
+                            KEY_VOLUMEUP => on_key(Key::VolumeUp),
+                            KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
+                            _ => {}
+                        }
+                    }
+                }
+                if sw_changed {
+                    crate::system::set_audio_route(hp, has_mic_sw && mic);
+                }
+            });
+            continue;
+        }
         // Tablets and older phones add Home, Back and Menu keys (bezel or capacitive)
         if ![KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_POWER, KEY_HOMEPAGE, KEY_BACK, KEY_MENU].iter().any(|k| dev.has_key(*k)) {
             // Touchscreen and the rest: only note that the user is there
