@@ -276,6 +276,10 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for SkiaRendererAdapter 
         }
         Ok(outcome)
     }
+
+    fn set_blank(&self, off: bool) {
+        self.presenter.set_blank(off);
+    }
     fn size(&self) -> i_slint_core::api::PhysicalSize {
         self.size
     }

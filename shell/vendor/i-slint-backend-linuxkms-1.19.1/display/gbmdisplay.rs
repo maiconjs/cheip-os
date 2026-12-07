@@ -90,6 +90,10 @@ impl super::Presenter for GbmDisplay {
 
         self.drm_output.present(front_buffer, fb)
     }
+
+    fn set_blank(&self, off: bool) {
+        self.drm_output.set_blank(off);
+    }
 }
 
 impl raw_window_handle::HasWindowHandle for GbmDisplay {

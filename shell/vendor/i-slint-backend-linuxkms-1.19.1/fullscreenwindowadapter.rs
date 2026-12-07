@@ -29,6 +29,7 @@ pub trait FullscreenRenderer {
         Ok(())
     }
     fn size(&self) -> PhysicalWindowSize;
+    fn set_blank(&self, _off: bool) {}
 }
 
 pub struct FullscreenWindowAdapter {
@@ -130,6 +131,13 @@ impl FullscreenWindowAdapter {
     }
 
     pub fn render_if_needed(self: Rc<Self>) -> Result<(), PlatformError> {
+        if crate::display::screen_blank() {
+            self.redraw_requested.set(false);
+            self.deferred.set(false);
+            self.renderer.set_blank(true);
+            return Ok(());
+        }
+        self.renderer.set_blank(false);
         // Cheip OS: frame rate cap. The redraw stays requested and a timer
         // wakes the loop when the frame may be drawn
         if self.redraw_requested.get() {
@@ -182,6 +190,9 @@ impl FullscreenWindowAdapter {
     }
 
     pub fn flush_unless_frame_follows(&self) -> Result<(), PlatformError> {
+        if crate::display::screen_blank() {
+            return Ok(());
+        }
         // a frame deferred by the frame rate cap does not follow right away:
         // the one drawn last goes on the screen now
         if !self.deferred.get()

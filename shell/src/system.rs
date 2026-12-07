@@ -701,6 +701,8 @@ pub fn set_screen(on: bool) {
     if let Some(d) = backlight_dir() {
         let _ = fs::write(d.join("bl_power"), if on { "0" } else { "4" });
     }
+    #[cfg(feature = "device")]
+    i_slint_backend_linuxkms::set_screen_blank(!on);
 }
 
 pub fn set_brightness(v: f32) {

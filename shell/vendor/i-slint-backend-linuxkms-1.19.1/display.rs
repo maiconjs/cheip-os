@@ -8,6 +8,8 @@ use i_slint_core::api::PhysicalSize;
 pub trait Presenter {
     // Present updated front-buffer to the screen
     fn present(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    /// Cheip OS: blank (soft_off) or unblank the DRM CRTC
+    fn set_blank(&self, _off: bool) {}
 }
 
 #[cfg(any(feature = "renderer-skia-opengl", feature = "renderer-femtovg"))]
@@ -103,6 +105,17 @@ impl TryFrom<&str> for RenderingRotation {
 /// Cheip OS: rotation changed at runtime by the shell (auto-rotate).
 /// 255 = not set, use SLINT_KMS_ROTATION
 static RUNTIME_ROTATION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
+/// Cheip OS: desired display blank state (CRTC disabled -> sc9830_drm soft_off + DDR 192 MHz)
+static SCREEN_BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_screen_blank(off: bool) {
+    SCREEN_BLANK.store(off, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn screen_blank() -> bool {
+    SCREEN_BLANK.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Set the screen rotation in degrees (0, 90, 180, 270); the window gets a
 /// Resized event before the next frame

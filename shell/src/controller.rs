@@ -755,7 +755,10 @@ pub fn on_key(k: crate::keys::Key) {
                 s.screen_off = false;
                 ui.global::<Shell>().set_screen_off(false);
                 crate::ctl_bright::screen_on();
-                if s.live { sys::set_screen(true); }
+                if s.live {
+                    sys::set_screen(true);
+                    std::thread::spawn(|| { sys::helper(&["ui", "on"]); });
+                }
             }
             ui.global::<Shell>().set_power_menu(true);
         }

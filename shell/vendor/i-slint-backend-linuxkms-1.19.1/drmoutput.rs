@@ -58,6 +58,7 @@ pub struct DrmOutput {
     crtc: drm::control::crtc::Handle,
     last_buffer: Cell<Option<Box<dyn Buffer>>>,
     page_flip_state: Rc<RefCell<PageFlipState>>,
+    blanked: Cell<bool>,
     /// See [`Self::present_framebuffer_after`].
     #[cfg(skia_wgpu_30)]
     fenced_flips: Cell<FencedFlips>,
@@ -245,9 +246,32 @@ impl DrmOutput {
             crtc,
             last_buffer: Cell::default(),
             page_flip_state: Default::default(),
+            blanked: Cell::new(false),
             #[cfg(skia_wgpu_30)]
             fenced_flips: Default::default(),
         })
+    }
+
+    /// Blanks (`off = true`, triggering DRM CRTC atomic_disable / soft_off + DDR 192 MHz)
+    /// or marks unblanked so the next `present()` re-establishes scanout via `set_crtc`.
+    pub fn set_blank(&self, off: bool) {
+        if self.blanked.get() == off {
+            return;
+        }
+        if off {
+            self.wait_for_page_flip();
+            if let Err(e) = self.drm_device.set_crtc(self.crtc, None, (0, 0), &[], None) {
+                eprintln!("drm: set_crtc(None) blank failed: {e}");
+                return;
+            }
+            *self.page_flip_state.borrow_mut() = PageFlipState::NoFrameBufferPosted;
+            self.last_buffer.set(None);
+            self.blanked.set(true);
+            eprintln!("drm: screen blanked (soft_off)");
+        } else {
+            self.blanked.set(false);
+            eprintln!("drm: screen unblanked");
+        }
     }
 
     /// Posts `framebuffer_handle` and keeps `front_buffer` alive until the flip completes.
