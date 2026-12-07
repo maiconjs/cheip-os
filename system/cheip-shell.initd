@@ -239,6 +239,9 @@ start_pre() {
 	chmod 700 "/run/user/$uid"
 	touch /var/log/cheip-shell.log
 	chown "$cheip_user" /var/log/cheip-shell.log
+	# frame stats of the renderer (Settings > Show frame rate): /run is root's
+	touch /run/cheip-frames.txt
+	chown "$cheip_user" /run/cheip-frames.txt
 	return 0
 }
 

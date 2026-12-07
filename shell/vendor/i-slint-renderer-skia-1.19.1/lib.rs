@@ -1026,7 +1026,16 @@ impl SkiaRenderer {
 
     fn partial_rendering_state(&self) -> Option<&PartialRenderingState> {
         // We don't know where the application might render to, so disable partial rendering.
-        if self.has_rendering_notifier.get() { None } else { self.partial_rendering_state.as_ref() }
+        // Cheip OS: with CHEIP_GL_PARTIAL=1 the shell's notifier only paces Wayland
+        // clients after a frame (it draws nothing), so partial rendering stays on
+        static NOTIFIER_DRAWS_NOTHING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let keep = *NOTIFIER_DRAWS_NOTHING
+            .get_or_init(|| std::env::var("CHEIP_GL_PARTIAL").is_ok_and(|v| v == "1"));
+        if self.has_rendering_notifier.get() && !keep {
+            None
+        } else {
+            self.partial_rendering_state.as_ref()
+        }
     }
 }
 
