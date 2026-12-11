@@ -129,11 +129,6 @@ export global Fm {
     }
 }
 
-component Card inherits Rectangle {
-    border-radius: Theme.r-xl;
-    background: Theme.container-low;
-}
-
 component Section inherits Text {
     color: Theme.primary;
     font-family: Theme.body; font-size: 14px; font-weight: 600;
@@ -587,7 +582,7 @@ export component FmWindow inherits Window {
     property <bool> land: self.width > self.height;
 
     if !root.land: Flickable {
-        viewport-height: pv.preferred-height;
+        content-height: pv.preferred-height;
         pv := VerticalLayout {
             padding: 16px; spacing: 14px;
             Text { text: "Rádio FM"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
@@ -600,7 +595,7 @@ export component FmWindow inherits Window {
     if root.land: HorizontalLayout {
         Flickable {
             width: 46%;
-            viewport-height: lv.preferred-height;
+            content-height: lv.preferred-height;
             lv := VerticalLayout {
                 padding: 16px; spacing: 14px;
                 Hero { }
@@ -608,7 +603,7 @@ export component FmWindow inherits Window {
             }
         }
         Flickable {
-            viewport-height: rv.preferred-height;
+            content-height: rv.preferred-height;
             rv := VerticalLayout {
                 padding: 16px; spacing: 14px;
                 Tabs { }

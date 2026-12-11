@@ -742,7 +742,10 @@ fn main() -> Result<(), slint::PlatformError> {
         s(json!({"cmd": "set_rds", "enabled": g.get_rds_on(), "af": g.get_af_on(), "type": if i == 2 { 1 } else { 0 }}));
     });
     let s = send.clone();
-    fm.on_amode_pick(move |i| s(json!({"cmd": "set_audio_mode", "mode": ["auto", "stereo", "mono"][(i as usize).min(2)]})));
+    fm.on_amode_pick(move |i| {
+        let mode = ["auto", "stereo", "mono"][(i as usize).min(2)];
+        s(json!({"cmd": "set_audio_mode", "mode": mode}));
+    });
     let (s, w) = (send.clone(), ui.as_weak());
     fm.on_rds_set(move |on, af| {
         let Some(ui) = w.upgrade() else { return };
