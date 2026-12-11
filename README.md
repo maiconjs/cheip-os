@@ -9,28 +9,29 @@
   <a href="https://cheipstudio-cmyk.github.io/cheip-os/demo/"><b>Live demo</b></a> ·
   <a href="https://t.me/cheipos"><b>Telegram group</b></a> ·
   <a href="https://github.com/cheipstudio-cmyk/cheip-os/releases/latest">Latest release</a> ·
-  <a href="https://buymeacoffee.com/M12oPyJwty">Buy me a coffee</a>
+  <a href="https://buymeacoffee.com/M12oPyJwty"><b>Donate</b></a>
 </p>
 
 <p align="center">
-  <a href="https://buymeacoffee.com/M12oPyJwty"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20Cheip%20OS-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+  <a href="https://buymeacoffee.com/M12oPyJwty"><img src="https://img.shields.io/badge/%E2%9D%A4%20Donate-support%20Cheip%20OS-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Donate: support Cheip OS" height="44"></a>
 </p>
+<p align="center"><b>Cheip OS is made by one developer in his spare time. A donation pays for test phones and keeps old devices out of the bin.</b></p>
 
 **Recycle your old phone.** Cheip OS is an operating system written in Rust on mainline Linux and postmarketOS, tuned to bring end-of-life devices back to life. A healthy detox, a beautiful system, no more e-waste.
 
-Any phone or tablet whose bootloader can be unlocked can run it. The Lumia 735 runs it today; each new device gets its own firmware, installed from a web page.
+Any phone or tablet whose bootloader can be unlocked can run it. It started on a Lumia 735 and the community is bringing it to more phones and tablets: Samsung, OnePlus, Xiaomi, LG, Lenovo, Motorola. The [device list](#devices) updates itself. Every device runs the same shell and apps and gets the same updates.
 
 <p align="center">
-  <img src="site/img/first-home.webp" width="19%" alt="First start home with the big clock">
-  <img src="site/img/first-custom.webp" width="19%" alt="Customizing the big clock">
-  <img src="site/img/first-widgets.webp" width="19%" alt="The big clock with small widgets">
-  <img src="site/img/lock.webp" width="19%" alt="Lock screen">
-  <img src="site/img/new-switcher.webp" width="19%" alt="Recent apps with the memory they use">
+  <img src="site/img/novagram-chat.webp" width="19%" alt="Novagram, a Telegram group with reactions and links">
+  <img src="site/img/code.webp" width="19%" alt="Code, the editor with an error found by cargo">
+  <img src="site/img/code-ai.webp" width="19%" alt="Code, the assistant fixing the error">
+  <img src="site/img/code-term.webp" width="19%" alt="Code, the Linux terminal">
+  <img src="site/img/novagram-call.webp" width="19%" alt="Novagram, an incoming Telegram call">
 </p>
 <p align="center">
-  <img src="site/img/pack3-wp0.webp" width="19%" alt="Home on the Petal wallpaper">
-  <img src="site/img/wp1.webp" width="19%" alt="Home on the Lagoon wallpaper">
-  <img src="site/img/pack1-wp4.webp" width="19%" alt="Colourful icons">
+  <img src="site/img/detox.webp" width="19%" alt="Detox, the apps you keep">
+  <img src="site/img/novagram.webp" width="19%" alt="Novagram, the chats">
+  <img src="site/img/first-widgets.webp" width="19%" alt="The home with small widgets">
   <img src="site/img/store-android.webp" width="19%" alt="Store, Android apps">
   <img src="site/img/mail.webp" width="19%" alt="Mail, the inbox">
 </p>
@@ -45,28 +46,23 @@ Any phone or tablet whose bootloader can be unlocked can run it. The Lumia 735 r
 
 ## Devices
 
-| Device | Cheip OS |
-| --- | --- |
-| Lumia 735 | Ready |
-| Lumia 830, 640 and 640 XL | Next |
-| Lumia 550, 650 and 930, Moto G (2013, 2014, 4G), Galaxy S3 Neo and Grand 2, HTC One mini 2, Galaxy Tab 4 | Planned |
+<a href="https://cheipstudio-cmyk.github.io/cheip-os/#works"><img src="https://cheipstudio-cmyk.github.io/cheip-os/devices.svg" alt="Cheip OS devices: official, in testing and in progress, with what works on each" width="100%"></a>
+
+This list updates itself: a pull request for a new device shows up as **in progress**, a merged port as **testing**, and a port becomes **official** once its install steps are tested. Each porter keeps the list of what works on their device in its `device.json`.
 
 Want one ready to go? The **Cheip 735** is a refurbished Lumia 735 with a new battery and a new display, Windows 10 Mobile and Cheip OS side by side: the **Founder Edition** in grey, or the **VIP Edition** with a coloured cover and the Cheip OS logo. Both are in the [shop](https://cheipstudio-cmyk.github.io/cheip-os/#shop).
 
-Something else in a drawer? [Ask for it](https://github.com/cheipstudio-cmyk/cheip-os/issues/new?template=device.yml), or port it yourself.
+Something else in a drawer? [Ask for it](https://github.com/cheipstudio-cmyk/cheip-os/issues/new?template=device.yml), or [port it yourself](docs/OFFICIAL-PORTS.md).
 
-## What works on the Lumia 735
+## On every device
 
-Current stable version: **0.6.34**.
-
-**Works**
+Current stable version: **0.6.40**.
 
 - Screen and home: widgets, folders, a big clock, portrait and landscape with auto-rotate, every app laid out for a turned phone and for tablets, eleven wallpapers, four icon styles, five icon shapes, light and dark, Night Light, adaptive brightness, gestures or three buttons, smooth GPU graphics, screenshots
 - System: quick settings, notifications, lock screen with PIN or pattern, app switcher with memory per app, Do Not Disturb, airplane mode, Detox (one big clock and only the apps you choose), keyboard with copy, paste and clipboard, battery page, compressed swap, signed updates over the air, Windows 10 Mobile kept next to Cheip OS
-- Connections and sound: Wi-Fi, Bluetooth (headphones, speakers, cars), USB file transfer, microSD, loudspeaker, earpiece, wired headphones, volume keys, ringtones, alarms, system sounds, vibration, charging
-- Apps: Store with Android and Linux apps, web browser with tabs (YouTube as a light page, videos in under a second), Mail (Gmail, iCloud, Libero, any IMAP mailbox), Files (photos, videos, PDF, Word), Music, Radio and Podcasts, Clock, Calendar, Notes, Calculator, Weather, Sudoku, 2048, Mines
+- Apps: Maps with turn-by-turn guidance and voice, Novagram (Telegram, with calls and voice messages), Store with Android and Linux apps, web browser with tabs (YouTube as a light page, videos in under a second), Mail (Gmail, iCloud, Libero, any IMAP mailbox), Files (photos, videos, PDF, Word), Music, Radio and Podcasts, Clock, Calendar, Notes, Calculator, Weather, Sudoku, 2048, Mines
 
-**Almost there:** calls, SMS, mobile data and GPS all go through the modem: the call audio is already in place, what is left is starting the modem (its Windows firmware is encrypted). Then camera, NFC and deep sleep. Every update changes this list: see the [changelog](CHANGELOG.md).
+Calls, SMS and mobile data: the Lumia 735 modem starts and its GPS works without a SIM; reading the SIM is the next step. The Poco F1 port already calls and texts. The camera works on the Mi MAX 3 port, not yet on the Lumia 735.
 
 <p align="center">
 <img src="site/img/r/out-l-home.webp" width="46%" alt="Home in landscape"> <img src="site/img/r/out-l-music.webp" width="46%" alt="Music in landscape">
@@ -87,18 +83,26 @@ cargo test --no-default-features --features screens --lib    # tests
 cargo run --release --no-default-features --features screens --bin cheip-screens -- ../screens
 ```
 
-The last command renders every screen to PNG without a display. The phone image, the armv7 packages and the signed update repository are built in GitHub Actions. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The last command renders every screen to PNG without a display. The phone image, the packages for 32-bit and 64-bit phones and the signed update repository are built in GitHub Actions. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Port it, help build it
 
 News, test builds and help: join the [Telegram group](https://t.me/cheipos).
 
-Cheip OS is one shell on top of a mainline kernel, so most of the work for a new device is the kernel and nothing else.
+Cheip OS is one shell on top of a mainline kernel, so most of the work for a new device is the kernel and nothing else. A port lives in its own folder, `devices/<codename>/`, and never changes the shared system. How it all fits: [contributing](CONTRIBUTING.md).
 
+Every system app (Phone, Messages, Files, Maps, Novagram, Camera, Mail...) can be improved by anyone too: where each one lives and the rules they follow are in [docs/SYSTEM-APPS.md](docs/SYSTEM-APPS.md), and [with Claude](docs/APPS-WITH-CLAUDE.md) you can do it without having written code before. Every change is reviewed by the owner and reaches phones with the next Cheip OS update.
+
+- **Never written code? Improve an app or make a new one with Claude:** [step by step guide](docs/APPS-WITH-CLAUDE.md) ([italiano](docs/APPS-WITH-CLAUDE.it.md)), with the messages to paste.
 - **Never written code? Port it with Claude:** [step by step guide](docs/PORT-WITH-CLAUDE.md) ([italiano](docs/PORT-WITH-CLAUDE.it.md)). From "will my phone work?" to the Cheip bootloader and Cheip OS on screen, with the messages to paste.
-- **Bring it to another phone or tablet, the technical way:** [porting guide](docs/PORTING.md). Lumia or Android, from an unlocked bootloader to a pull request.
-- **Drivers:** the modem (calls, SMS, data, GPS), the display (real screen off), deep sleep, camera, NFC and wireless charging are open. Where each one starts and how to test it: [contributing](CONTRIBUTING.md).
-- **Shell, apps, translations:** [architecture](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md).
+- **Bring it to another phone or tablet, the technical way:** [porting guide](docs/PORTING.md). Any phone with a mainline kernel, 32-bit or 64-bit, from an unlocked bootloader to a pull request. How a port becomes official: [official ports](docs/OFFICIAL-PORTS.md).
+- **Hardware of a device that is already in:** each folder in [devices/](devices/) lists what is missing on that device. Talk to its maintainer and send your work to that folder.
+- **Unlock the bootloader first:** [brand by brand, with Claude](docs/guides/UNLOCK-BOOTLOADER.md).
+- **Modem:** [on a Windows Phone Lumia](docs/guides/MODEM-LUMIA.md) (how the Lumia 735's encrypted modem was brought up) and [on Snapdragon Android phones](docs/guides/MODEM-ANDROID.md).
+- **Translate Cheip OS into your language:** [translation guide](docs/guides/TRANSLATE.md). No code needed.
+- **Shell and apps:** [architecture](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md).
+- **Security, what is protected and what is not:** [SECURITY.md](SECURITY.md).
+- **All the guides:** [docs/guides](docs/guides/README.md).
 - **How updates reach each device, and what forks should do:** [updates and channels](docs/OTA.md).
 
 ## Credits

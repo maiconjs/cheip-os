@@ -1,0 +1,244 @@
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index c40e89cc5..c4574ed1e 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -50,6 +50,15 @@ config AD525X_DPOT_SPI
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called ad525x_dpot-spi.
+ 
++config ADRENO130
++	tristate "Qualcomm Adreno 130 (MSM7201A) hw3d interface"
++	depends on FB_MSM7201A_DMA2
++	help
++	  The /dev/hw3d and /dev/pmem_gpu0/1 nodes through which
++	  Qualcomm's userspace GL (libhgl) drives the MSM7201A's 3D core:
++	  register and memory pool mappings, the GPU interrupt, and
++	  framebuffer presents from a pool.
++
+ config DUMMY_IRQ
+ 	tristate "Dummy IRQ handler"
+ 	help
+@@ -602,3 +611,12 @@ source "drivers/misc/amd-sbi/Kconfig"
+ source "drivers/misc/rp1/Kconfig"
+ source "drivers/misc/issei/Kconfig"
+ endmenu
++
++
++config MT9P012_PROBE
++	tristate "Micron MT9P012 camera sensor probe (MSM7x01)"
++	depends on I2C && OF && RPMSG_QCOM_SMD_RPCROUTER
++	help
++	  Bring-up probe for the MT9P012 5 MP Bayer sensor on the Motorola
++	  Backflip: powers it (gp1 2.8 V, PWDN/RST, 24 MHz MCLK) and reads
++	  its model id.  Capture needs the MSM7x01 VFE host.
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index 7cc3d615d..9f4eb263c 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -72,3 +72,5 @@ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_INTEL_SSEI)	+= issei/
+ obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
++obj-$(CONFIG_ADRENO130)		+= adreno130.o
++obj-$(CONFIG_MT9P012_PROBE)	+= mt9p012.o
+diff --git a/drivers/misc/mt9p012.c b/drivers/misc/mt9p012.c
+new file mode 100644
+index 000000000..0a776fc96
+--- /dev/null
++++ b/drivers/misc/mt9p012.c
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Micron/Aptina MT9P012 5 MP Bayer camera sensor - bring-up probe
++ * (Motorola Backflip "motus", parallel interface into the MSM7x01 VFE).
++ *
++ * The sensor is at i2c 0x36, needs its gp1 2.8 V rail, PWDN gpio 98,
++ * RST gpio 99 and a 24 MHz MCLK (the MSM VFE clock routed to gpio 15).
++ * The stock driver (drivers/media/video/msm/mt9p012_bam.c) powers it up
++ * with vreg gp1 = 2800 mV, PWDN 0->1, RST 0->1, writes the image-part
++ * reset register 0x301a = 0x10cd and reads model id 0x0000, expecting
++ * 0x2800.
++ *
++ * This file only probes the sensor.  Capture needs the VFE7x host
++ * driver, which is a separate (much larger) piece.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/clk.h>
++#include <linux/soc/qcom/proc_comm.h>
++
++#define MT9P012_MODEL_ID	0x2800
++#define MT9P012_REG_MODEL_ID	0x0000
++#define MT9P012_REG_RESET	0x301a
++#define MT9P012_RESET_CMD	0x10cd
++#define MT9P012_RESET_MSECS	66
++#define MT9P012_VREG_GP1	8	/* arch/arm/mach-msm/vreg.c */
++#define MT9P012_VREG_MV		2800
++
++struct mt9p012 {
++	struct i2c_client *client;
++	struct gpio_desc *reset;
++	struct gpio_desc *powerdown;
++	struct clk *mclk;
++};
++
++static int mt9p012_read16(struct mt9p012 *s, u16 reg, u16 *val)
++{
++	u8 buf[2] = { reg >> 8, reg & 0xff };
++	struct i2c_msg msgs[2] = {
++		{ .addr = s->client->addr, .flags = 0, .len = 2, .buf = buf },
++		{ .addr = s->client->addr, .flags = I2C_M_RD, .len = 2,
++		  .buf = (u8 *)val },
++	};
++	int ret;
++
++	ret = i2c_transfer(s->client->adapter, msgs, 2);
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++	*val = be16_to_cpu(*val);
++	return 0;
++}
++
++static int mt9p012_write16(struct mt9p012 *s, u16 reg, u16 val)
++{
++	u8 buf[4] = { reg >> 8, reg & 0xff, val >> 8, val & 0xff };
++	struct i2c_msg msg = {
++		.addr = s->client->addr, .flags = 0, .len = 4, .buf = buf,
++	};
++	int ret;
++
++	ret = i2c_transfer(s->client->adapter, &msg, 1);
++	return ret == 1 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int mt9p012_vreg_gp1(struct mt9p012 *s, bool on)
++{
++	u32 id = MT9P012_VREG_GP1;
++	u32 val = on ? 1 : 0;
++	u32 mv = MT9P012_VREG_MV;
++	int ret;
++
++	if (on) {
++		ret = qcom_proc_comm(PCOM_VREG_SET_LEVEL, &id, &mv);
++		if (ret)
++			return ret;
++		id = MT9P012_VREG_GP1;
++	}
++	return qcom_proc_comm(PCOM_VREG_SWITCH, &id, &val);
++}
++
++static int mt9p012_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct mt9p012 *s;
++	u16 id = 0;
++	int ret;
++
++	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return -ENOMEM;
++	s->client = client;
++	i2c_set_clientdata(client, s);
++
++	s->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(s->reset))
++		return dev_err_probe(dev, PTR_ERR(s->reset), "reset gpio\n");
++	s->powerdown = devm_gpiod_get_optional(dev, "powerdown",
++					       GPIOD_OUT_LOW);
++	if (IS_ERR(s->powerdown))
++		return dev_err_probe(dev, PTR_ERR(s->powerdown),
++				     "powerdown gpio\n");
++
++	s->mclk = devm_clk_get_optional(dev, NULL);
++	if (IS_ERR(s->mclk))
++		return dev_err_probe(dev, PTR_ERR(s->mclk), "mclk\n");
++	if (s->mclk) {
++		u32 rate = 24000000;
++
++		device_property_read_u32(dev, "clock-frequency", &rate);
++		ret = clk_set_rate(s->mclk, rate);
++		if (!ret)
++			ret = clk_prepare_enable(s->mclk);
++		if (ret)
++			return dev_err_probe(dev, ret, "mclk enable\n");
++	}
++
++	ret = mt9p012_vreg_gp1(s, true);
++	if (ret)
++		dev_warn(dev, "gp1 vreg: %d\n", ret);
++
++	/* stock sequence: PWDN 0->1, RST 0->1, then the i2c reset */
++	if (s->powerdown) {
++		gpiod_set_value(s->powerdown, 0);
++		msleep(20);
++		gpiod_set_value(s->powerdown, 1);
++	}
++	if (s->reset) {
++		gpiod_set_value(s->reset, 0);
++		msleep(20);
++		gpiod_set_value(s->reset, 1);
++	}
++	msleep(10);
++
++	ret = mt9p012_write16(s, MT9P012_REG_RESET, MT9P012_RESET_CMD);
++	if (ret) {
++		dev_err(dev, "reset write failed: %d\n", ret);
++		return ret;
++	}
++	msleep(MT9P012_RESET_MSECS);
++
++	ret = mt9p012_read16(s, MT9P012_REG_MODEL_ID, &id);
++	if (ret) {
++		dev_err(dev, "model id read failed: %d\n", ret);
++		return ret;
++	}
++	/* 0x2800 is the documented id; the Backflip reports 0x2803
++	 * (the die revision is in the low nibble) */
++	if ((id & 0xfff0) != MT9P012_MODEL_ID) {
++		dev_err(dev, "unexpected model id 0x%04x\n", id);
++		return -ENODEV;
++	}
++
++	dev_info(dev, "MT9P012 found (model 0x%04x, rev %u)\n", id,
++		 id & 0xf);
++	return 0;
++}
++
++static void mt9p012_remove(struct i2c_client *client)
++{
++	struct mt9p012 *s = i2c_get_clientdata(client);
++
++	mt9p012_vreg_gp1(s, false);
++	if (s->mclk)
++		clk_disable_unprepare(s->mclk);
++}
++
++static const struct of_device_id mt9p012_of_match[] = {
++	{ .compatible = "micron,mt9p012" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt9p012_of_match);
++
++static const struct i2c_device_id mt9p012_id[] = {
++	{ "mt9p012", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, mt9p012_id);
++
++static struct i2c_driver mt9p012_driver = {
++	.driver = {
++		.name = "mt9p012",
++		.of_match_table = mt9p012_of_match,
++	},
++	.probe = mt9p012_probe,
++	.remove = mt9p012_remove,
++	.id_table = mt9p012_id,
++};
++module_i2c_driver(mt9p012_driver);
++
++MODULE_DESCRIPTION("Micron MT9P012 camera sensor (MSM7x01, probe)");
++MODULE_LICENSE("GPL");

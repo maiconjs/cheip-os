@@ -1,0 +1,214 @@
+diff --git a/drivers/mmc/host/mmci.c b/drivers/mmc/host/mmci.c
+index f5ee793dd..3e398517b 100644
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -22,6 +22,7 @@
+ #include <linux/mmc/pm.h>
+ #include <linux/mmc/host.h>
+ #include <linux/mmc/card.h>
++#include <linux/mmc/core.h>
+ #include <linux/mmc/sd.h>
+ #include <linux/mmc/slot-gpio.h>
+ #include <linux/amba/bus.h>
+@@ -367,6 +368,51 @@ static struct variant_data variant_qcom = {
+ 	.init			= qcom_variant_init,
+ };
+ 
++/*
++ * The SDCC of the MSM7x01 (MSM7200, MSM7201A): the ancestor of the one
++ * above, without the DML (its DMA goes through the ADM data mover, not
++ * supported here: PIO only) and with a one-bit bus width field.
++ */
++static u32 mmci_qcom_pio_get_dctrl_cfg(struct mmci_host *host)
++{
++	return MCI_DPSM_ENABLE | (host->data->blksz << 4);
++}
++
++static struct mmci_host_ops mmci_qcom_pio_ops = {
++	.get_datactrl_cfg = mmci_qcom_pio_get_dctrl_cfg,
++};
++
++static void mmci_qcom_pio_variant_init(struct mmci_host *host)
++{
++	host->ops = &mmci_qcom_pio_ops;
++}
++
++static struct variant_data variant_qcom_msm7x01 = {
++	.fifosize		= 16 * 4,
++	.fifohalfsize		= 8 * 4,
++	.clkreg			= MCI_CLK_ENABLE,
++	.clkreg_enable		= MCI_QCOM_CLK_FLOWENA |
++				  MCI_QCOM_CLK_SELECT_IN_MSM7X01,
++	.clkreg_4bit_bus_enable	= MCI_QCOM_CLK_WIDEBUS_4_MSM7X01,
++	.cmdreg_cpsm_enable	= MCI_CPSM_ENABLE,
++	.cmdreg_lrsp_crc	= MCI_CPSM_RESPONSE | MCI_CPSM_LONGRSP,
++	.cmdreg_srsp_crc	= MCI_CPSM_RESPONSE,
++	.cmdreg_srsp		= MCI_CPSM_RESPONSE,
++	.data_cmd_enable	= MCI_CPSM_QCOM_DATCMD,
++	.datalength_bits	= 24,
++	.datactrl_blocksz	= 11,
++	.datactrl_any_blocksz	= true,
++	.pwrreg_powerup		= MCI_PWR_UP,
++	.f_max			= 50000000,
++	.explicit_mclk_control	= true,
++	.qcom_fifo		= true,
++	.mmcimask1		= true,
++	.irq_pio_mask		= MCI_IRQ_PIO_MASK,
++	.start_err		= MCI_STARTBITERR,
++	.opendrain		= MCI_ROD,
++	.init			= mmci_qcom_pio_variant_init,
++};
++
+ /* Busy detection for the ST Micro variant */
+ static int mmci_card_busy(struct mmc_host *mmc)
+ {
+@@ -485,7 +531,7 @@ static void mmci_set_clkreg(struct mmci_host *host, unsigned int desired)
+ 	host->mmc->actual_clock = host->cclk;
+ 
+ 	if (host->mmc->ios.bus_width == MMC_BUS_WIDTH_4)
+-		clk |= MCI_4BIT_BUS;
++		clk |= variant->clkreg_4bit_bus_enable ?: MCI_4BIT_BUS;
+ 	if (host->mmc->ios.bus_width == MMC_BUS_WIDTH_8)
+ 		clk |= variant->clkreg_8bit_bus_enable;
+ 
+@@ -2086,9 +2132,41 @@ static void mmci_enable_sdio_irq(struct mmc_host *mmc, int enable)
+ 	}
+ }
+ 
+-static void mmci_ack_sdio_irq(struct mmc_host *mmc)
++/*
++ * A second way SDIO card interrupts can arrive: some boards wire the
++ * card's ALERT pin (not the DAT1 status path of the PrimeCell) to a
++ * plain SoC GPIO: the Qualcomm MSM7201A with the Broadcom BCM4325,
++ * for one. The GPIO interrupt is only a doorbell; it feeds the
++ * regular SDIO IRQ machinery, so the card's function drivers (b43)
++ * cannot tell the difference. Described by "sdio-irq-gpios".
++ */
++static irqreturn_t mmci_gpio_sdio_irq(int irq, void *data)
++{
++	struct mmci_host *host = data;
++
++	if (host->sdio_irq_enabled)
++		sdio_signal_irq(host->mmc);
++
++	return IRQ_HANDLED;
++}
++
++static void mmci_gpio_enable_sdio_irq(struct mmc_host *mmc, int enable)
+ {
+ 	struct mmci_host *host = mmc_priv(mmc);
++
++	if (enable == host->sdio_irq_enabled)
++		return;
++
++	if (enable)
++		enable_irq(host->sdio_gpio_irq);
++	else
++		disable_irq(host->sdio_gpio_irq);
++
++	host->sdio_irq_enabled = enable;
++}
++
++static void mmci_ack_sdio_irq(struct mmc_host *mmc)
++{	struct mmci_host *host = mmc_priv(mmc);
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&host->lock, flags);
+@@ -2375,6 +2453,39 @@ static int mmci_probe(struct amba_device *dev,
+ 				       host->variant->datactrl_mask_sdio);
+ 	}
+ 
++	/*
++	 * The variant has no DAT1 status path, but the board routed
++	 * the card interrupt to a GPIO: serve the SDIO IRQ from there.
++	 * Without the property, core validation will (rightly) reject
++	 * a cap-sdio-irq host, as the probe -22 did on MSM7201A.
++	 */
++	if ((host->mmc->caps & MMC_CAP_SDIO_IRQ) &&
++	    !variant->supports_sdio_irq) {
++		struct gpio_desc *desc;
++		int irq, err;
++
++		desc = devm_gpiod_get_optional(&dev->dev, "sdio-irq", GPIOD_IN);
++		if (IS_ERR(desc))
++			return PTR_ERR(desc);
++		if (desc) {
++			irq = gpiod_to_irq(desc);
++			if (irq < 0)
++				return dev_err_probe(&dev->dev, irq,
++						     "no IRQ for the SDIO GPIO\n");
++			host->sdio_irq_gpio = desc;
++			host->sdio_gpio_irq = irq;
++			err = devm_request_threaded_irq(&dev->dev, irq, NULL,
++					mmci_gpio_sdio_irq,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN |
++					irqd_get_trigger_type(irq_get_irq_data(irq)),
++					"sdio-irq-gpio", host);
++			if (err)
++				return dev_err_probe(&dev->dev, err,
++						     "cannot get the SDIO GPIO IRQ\n");
++			mmci_ops.enable_sdio_irq = mmci_gpio_enable_sdio_irq;
++		}
++	}
++
+ 	/* Variants with mandatory busy timeout in HW needs R1B responses. */
+ 	if (variant->busy_timeout)
+ 		mmc->caps |= MMC_CAP_NEED_RSP_BUSY;
+@@ -2669,6 +2780,12 @@ static const struct amba_id mmci_ids[] = {
+ 		.mask	= 0x000fffff,
+ 		.data	= &variant_qcom,
+ 	},
++	{
++		/* MSM7x01; the block has no ID registers, this one is made up */
++		.id     = 0x00071180,
++		.mask	= 0x000fffff,
++		.data	= &variant_qcom_msm7x01,
++	},
+ 	{ 0, 0 },
+ };
+ 
+diff --git a/drivers/mmc/host/mmci.h b/drivers/mmc/host/mmci.h
+index 4d3647f9e..0d26f5b06 100644
+--- a/drivers/mmc/host/mmci.h
++++ b/drivers/mmc/host/mmci.h
+@@ -48,7 +48,12 @@
+ 
+ /* Modified on Qualcomm Integrations */
+ #define MCI_QCOM_CLK_WIDEBUS_8	(BIT(10) | BIT(11))
++/* MSM7x01 SDCC, as the SHR msm_sdcc driver writes them: widebus field
++ * bits 11:10 = 2 for 4-bit; select-in bits 15:14 = 2 (feedback clock).
++ * (Its header's MCI_CLK_WIDEBUS/SELECTIN names say bits 10/14: wrong.) */
++#define MCI_QCOM_CLK_WIDEBUS_4_MSM7X01	BIT(11)
+ #define MCI_QCOM_CLK_FLOWENA	BIT(12)
++#define MCI_QCOM_CLK_SELECT_IN_MSM7X01	BIT(15)
+ #define MCI_QCOM_CLK_INVERTOUT	BIT(13)
+ 
+ /* select in latch data and command in */
+@@ -281,6 +286,7 @@ enum mmci_busy_state {
+  * struct variant_data - MMCI variant-specific quirks
+  * @clkreg: default value for MCICLOCK register
+  * @clkreg_enable: enable value for MMCICLOCK register
++ * @clkreg_4bit_bus_enable: enable value for 4 bit bus, if not MCI_4BIT_BUS
+  * @clkreg_8bit_bus_enable: enable value for 8 bit bus
+  * @clkreg_neg_edge_enable: enable value for inverted data/cmd output
+  * @cmdreg_cpsm_enable: enable value for CPSM
+@@ -338,6 +344,7 @@ enum mmci_busy_state {
+ struct variant_data {
+ 	unsigned int		clkreg;
+ 	unsigned int		clkreg_enable;
++	unsigned int		clkreg_4bit_bus_enable;
+ 	unsigned int		clkreg_8bit_bus_enable;
+ 	unsigned int		clkreg_neg_edge_enable;
+ 	unsigned int		cmdreg_cpsm_enable;
+@@ -442,6 +449,11 @@ struct mmci_host {
+ 	struct pinctrl		*pinctrl;
+ 	struct pinctrl_state	*pins_opendrain;
+ 
++	/* SDIO IRQ hard-wired to a SoC GPIO (see mmci_probe) */
++	struct gpio_desc	*sdio_irq_gpio;
++	int			sdio_gpio_irq;
++	u8			sdio_irq_enabled:1;
++
+ 	u8			hw_designer;
+ 	u8			hw_revision:4;
+ 

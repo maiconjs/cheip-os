@@ -3,8 +3,24 @@ CONFIG_IIO=y
 CONFIG_IIO_ST_ACCEL_3AXIS=m
 CONFIG_IIO_ST_ACCEL_I2C_3AXIS=m
 CONFIG_AK8973=m
+# battery (motus): TI bq27505 on the in-tree bq27xxx family (0005)
+CONFIG_BATTERY_BQ27XXX=m
+CONFIG_BATTERY_BQ27XXX_I2C=m
+# keyboard backlight: PM7500 boost + LED_KEYPAD over the modem PMIC service (0007)
+CONFIG_LEDS_PM7500_KBD=m
 # WiFi: Broadcom BCM4325 (SDIO) on SDC2, mainline b43 (see 0002)
 CONFIG_WLAN_VENDOR_BROADCOM=y
 CONFIG_B43=m
 CONFIG_B43_SDIO=y
 CONFIG_B43_LEDS=y
+
+# touchscreen (motus): Key08/Q5100 front panel on i2c 0x11, INT gpio 41 (0009)
+CONFIG_TOUCHSCREEN_KEY08=m
+# proximity (motus): OSRAM SFH7743, enable gpio 16 / presence gpio 29 (0010)
+CONFIG_INPUT_SFH7743=m
+
+# charger (motus): PM7500 is modem-owned; tell it cable type and current (0011)
+CONFIG_CHARGER_MOT=m
+
+# camera (motus): MT9P012 probe; capture needs the VFE host (0012)
+CONFIG_MT9P012_PROBE=m

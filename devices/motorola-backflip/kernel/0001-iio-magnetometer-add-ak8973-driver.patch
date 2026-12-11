@@ -1,9 +1,9 @@
 diff --git a/Documentation/devicetree/bindings/iio/magnetometer/akm,ak8973.yaml b/Documentation/devicetree/bindings/iio/magnetometer/akm,ak8973.yaml
 new file mode 100644
-index 000000000..b1a63def6
+index 000000000..93e7ab39e
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/iio/magnetometer/akm,ak8973.yaml
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,64 @@
 +# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 +%YAML 1.2
 +---
@@ -33,6 +33,13 @@ index 000000000..b1a63def6
 +      Data-ready line, falling edge. The interrupt is also cleared by a
 +      burst read of the sample registers, so a missing interrupts property
 +      only disables buffered (triggered) capture, not direct reads.
++
++  reset-gpios:
++    maxItems: 1
++    description:
++      Optional hardware reset (RST_N). The chip does not acknowledge
++      its i2c address while held in reset; the driver deasserts it on
++      probe and waits for power-on.
 +
 +  vdd-supply: true
 +
@@ -99,10 +106,10 @@ index 8f2205975..b7727104e 100644
  obj-$(CONFIG_ALS31300)	+= als31300.o
 diff --git a/drivers/iio/magnetometer/ak8973.c b/drivers/iio/magnetometer/ak8973.c
 new file mode 100644
-index 000000000..13856c61d
+index 000000000..0ba836c6a
 --- /dev/null
 +++ b/drivers/iio/magnetometer/ak8973.c
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,544 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * IIO driver for the AKM AK8973 3-axis magnetometer.
@@ -126,6 +133,7 @@ index 000000000..13856c61d
 +
 +#include <linux/delay.h>
 +#include <linux/err.h>
++#include <linux/gpio/consumer.h>
 +#include <linux/i2c.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
@@ -161,11 +169,14 @@ index 000000000..13856c61d
 +#define AK8973_DATA_START		AK8973_REG_TMPS
 +#define AK8973_DATA_LEN			4	/* TMPS, H1X, H1Y, H1Z */
 +
++#define AK8973_ST_DRDY			BIT(0)	/* data ready in status reg */
++
 +struct ak8973_data {
 +	struct i2c_client *client;
 +	struct iio_trigger *trig;
 +	struct regulator *vdd;
 +	struct regulator *vdo;
++	struct gpio_desc *reset;
 +	bool measuring;
 +};
 +
@@ -201,10 +212,30 @@ index 000000000..13856c61d
 +	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
 +}
 +
++/*
++ * Measurement is one-shot: the chip needs MEASURE written per sample,
++ * pulls DRDY when done, and the burst read (which also acks the IRQ)
++ * fetches it. The chip refuses to enter measure mode while DRDY is
++ * still pending, so a stale sample must be consumed first - that is
++ * what the stock driver's irq_work/input_work pair does.
++ */
++static int ak8973_start_measure(struct ak8973_data *data)
++{
++	u8 sample[AK8973_DATA_LEN];
++	int ret;
++
++	ret = ak8973_read_sample(data, sample);
++	if (ret)
++		return ret;
++
++	return ak8973_write_mode(data, AK8973_MODE_MEASURE);
++}
++
 +static int ak8973_init_device(struct ak8973_data *data)
 +{
-+	u8 buf[AK8973_REG_HZGA - AK8973_REG_HXDA + 1];
 +	u8 gains[3];
++	/* burst: register, then offset DACs x3 + gain DACs x3 */
++	u8 buf[7];
 +	struct i2c_msg msgs[2];
 +	int ret;
 +
@@ -246,27 +277,46 @@ index 000000000..13856c61d
 +	buf[6] = gains[2];
 +
 +	ret = i2c_master_send(data->client, buf, sizeof(buf));
-+	return ret == sizeof(buf) ? 0 : (ret < 0 ? ret : -EIO);
++	if (ret != sizeof(buf))
++		return ret < 0 ? ret : -EIO;
++
++	/*
++	 * The MB300's fuse Z gain cell reads 0xa9 and the chip clamps it
++	 * to 0x09 in the live register, which drives the Z output to
++	 * zero on every measurement (X/Y, clamped 0x57/0x67 -> 0x07,
++	 * stay alive). Forcing HZGA to 0x80 restores plausible Z values
++	 * (bench observation, 2026-12-06, chip rev 0x06).
++	 */
++	return i2c_smbus_write_byte_data(data->client, AK8973_REG_HZGA, 0x80);
 +}
 +
 +static void ak8973_power_off(struct ak8973_data *data)
 +{
-+	regulator_disable(data->vdo);
-+	regulator_disable(data->vdd);
++	if (data->vdo)
++		regulator_disable(data->vdo);
++	if (data->vdd)
++		regulator_disable(data->vdd);
 +}
 +
 +static int ak8973_power_on(struct ak8973_data *data)
 +{
 +	int ret;
 +
-+	ret = regulator_enable(data->vdd);
-+	if (ret < 0)
-+		return ret;
++	/* the supplies are optional (always-on rails); NULL skips cleanly,
++	 * regulator core itself does NOT tolerate NULL here */
++	if (data->vdd) {
++		ret = regulator_enable(data->vdd);
++		if (ret < 0)
++			return ret;
++	}
 +
-+	ret = regulator_enable(data->vdo);
-+	if (ret < 0) {
-+		regulator_disable(data->vdd);
-+		return ret;
++	if (data->vdo) {
++		ret = regulator_enable(data->vdo);
++		if (ret < 0) {
++			if (data->vdd)
++				regulator_disable(data->vdd);
++			return ret;
++		}
 +	}
 +
 +	/* datasheet tSLEEP-to-ready, rounded up through a sleep */
@@ -289,12 +339,40 @@ index 000000000..13856c61d
 +
 +	switch (mask) {
 +	case IIO_CHAN_INFO_RAW:
++	{
++		int tries;
++
++		ret = ak8973_start_measure(data);
++		if (ret)
++			return ret;
++		for (tries = 0; tries < 25; tries++) {
++			int st = i2c_smbus_read_byte_data(data->client,
++							  AK8973_REG_ST);
++			if (st < 0)
++				return st;
++			if (st & AK8973_ST_DRDY)
++				break;
++			usleep_range(500, 1000);
++		}
 +		ret = ak8973_read_sample(data, sample);
 +		if (ret)
 +			return ret;
 +		/* sample[0]=TMPS, then H1X..H1Z; centre is 128 */
-+		*val = (s8)(sample[1 + chan->channel] - 128);
++		switch (chan->channel2) {
++		case IIO_MOD_X:
++			*val = (s8)(sample[1] - 128);
++			break;
++		case IIO_MOD_Y:
++			*val = (s8)(sample[2] - 128);
++			break;
++		case IIO_MOD_Z:
++			*val = (s8)(sample[3] - 128);
++			break;
++		default:
++			return -EINVAL;
++		}
 +		return IIO_VAL_INT;
++	}
 +	case IIO_CHAN_INFO_SCALE:
 +		switch (chan->type) {
 +		case IIO_MAGN:
@@ -334,6 +412,9 @@ index 000000000..13856c61d
 +			out[i] = (s8)(buf.sample[1 + i] - 128);
 +		iio_push_to_buffers_with_timestamp(indio_dev, buf.sample,
 +						   pf->timestamp);
++		/* re-arm the one-shot for the next DRDY (stock input_work) */
++		if (iio_buffer_enabled(indio_dev))
++			ak8973_start_measure(data);
 +	} else {
 +		dev_err(&data->client->dev, "sample read failed: %d\n", ret);
 +	}
@@ -355,7 +436,7 @@ index 000000000..13856c61d
 +		ret = ak8973_power_on(data);
 +		if (ret)
 +			return ret;
-+		ret = ak8973_write_mode(data, AK8973_MODE_MEASURE);
++		ret = ak8973_start_measure(data);
 +		if (ret) {
 +			ak8973_power_off(data);
 +			return ret;
@@ -377,8 +458,8 @@ index 000000000..13856c61d
 +static const struct iio_chan_spec ak8973_channels[] = {
 +	{
 +		.type = IIO_MAGN,
-+		.indexed = 1,
-+		.channel = 0,
++		.modified = 1,
++		.channel2 = IIO_MOD_X,
 +		.address = AK8973_REG_H1X,
 +		.scan_index = 0,
 +		.scan_type = {
@@ -392,8 +473,8 @@ index 000000000..13856c61d
 +	},
 +	{
 +		.type = IIO_MAGN,
-+		.indexed = 1,
-+		.channel = 1,
++		.modified = 1,
++		.channel2 = IIO_MOD_Y,
 +		.address = AK8973_REG_H1Y,
 +		.scan_index = 1,
 +		.scan_type = {
@@ -407,8 +488,8 @@ index 000000000..13856c61d
 +	},
 +	{
 +		.type = IIO_MAGN,
-+		.indexed = 1,
-+		.channel = 2,
++		.modified = 1,
++		.channel2 = IIO_MOD_Z,
 +		.address = AK8973_REG_H1Z,
 +		.scan_index = 2,
 +		.scan_type = {
@@ -454,6 +535,24 @@ index 000000000..13856c61d
 +			return dev_err_probe(&client->dev, ret,
 +					     "unable to get VDO supply\n");
 +		data->vdo = NULL;
++	}
++
++	/*
++	 * COMPASS_RST_N (gpio 57 on the Backflip): the stock board code
++	 * drives the pad high at boot ("enable ecompass") and the chip
++	 * NACKs its i2c address while held low. Do a real reset pulse:
++	 * assert (logical 1 -> pad low with ACTIVE_LOW), then release.
++	 */
++	data->reset = devm_gpiod_get_optional(&client->dev, "reset",
++					      GPIOD_OUT_LOW);
++	if (IS_ERR(data->reset))
++		return dev_err_probe(&client->dev, PTR_ERR(data->reset),
++				     "cannot get compass reset\n");
++	if (data->reset) {
++		gpiod_set_value(data->reset, 1);
++		msleep(20);
++		gpiod_set_value(data->reset, 0);
++		msleep(20);
 +	}
 +
 +	indio_dev->info = &ak8973_info;

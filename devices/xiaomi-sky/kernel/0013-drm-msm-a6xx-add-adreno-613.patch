@@ -1,0 +1,126 @@
+From: Cheip OS <noreply@cheipos>
+Subject: [PATCH] drm/msm/a6xx: add the Adreno 613 (SM4450)
+
+The SM4450's GPU reports chip ID 0x06010300 (Adreno 613). The downstream
+driver calls it gen6_3_26_0 and gives it the A610's GMEM (132 KiB),
+clock gating table (A612), protect list (A630) and SQE firmware, with no
+GMU (a GMU wrapper). Unlike the A610, it uses UBWC 2.0 (32-byte min
+access length, swizzle 6, highest bank bit 14 on LPDDR4X / 15 on LPDDR5)
+paired with a UBWC 4.0 display decoder (MDSS + 0x58 = 0x40000000).
+
+How tested: Redmi 12 5G (XIG03); see the device's STATUS.md.
+---
+diff -urN a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_catalog.c	2025-12-01 07:42:10.000000000 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_catalog.c	2026-12-09 02:57:49.315166739 +0900
+@@ -706,6 +706,35 @@
+ 			{ 127, 4 },
+ 		),
+ 	}, {
++		/*
++		 * A613 (SM4450): the downstream driver ("gen6_3_26_0") gives it
++		 * the A610's GMEM, clock gating, protect list and SQE firmware.
++		 */
++		.chip_ids = ADRENO_CHIP_IDS(0x06010300),
++		.family = ADRENO_6XX_GEN1,
++		.revn = 613,
++		.fw = {
++			[ADRENO_FW_SQE] = "a630_sqe.fw",
++		},
++		.gmem = (SZ_128K + SZ_4K),
++		.quirks = ADRENO_QUIRK_4GB_VA,
++		.inactive_period = DRM_MSM_INACTIVE_PERIOD,
++		.init = a6xx_gpu_init,
++		.zapfw = "a613_zap.mbn",
++		.a6xx = &(const struct a6xx_info) {
++			.hwcg = a612_hwcg,
++			.protect = &a630_protect,
++			.gmu_cgc_mode = 0x00020202,
++			.prim_fifo_threshold = 0x00080000,
++		},
++		/* stock qcom,speed-bin values (fuse 0x119 bits 5-12) */
++		.speedbins = ADRENO_SPEEDBINS(
++			{ 0,   0 },
++			{ 213, 1 },
++			{ 201, 2 },
++			{ 162, 3 },
++		),
++	}, {
+ 		.chip_ids = ADRENO_CHIP_IDS(0x06010500),
+ 		.family = ADRENO_6XX_GEN1,
+ 		.revn = 615,
+diff -urN a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2025-12-01 07:42:10.000000000 +0900
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-09 02:57:49.315725030 +0900
+@@ -714,6 +714,12 @@
+ 		cfg->ubwc_swizzle = 0x7;
+ 	}
+ 
++	/* SM4450 uses swizzle 6 and HBB 14 on LPDDR4X (15 on LPDDR5), unlike A610 */
++	if (adreno_is_a613(gpu)) {
++		cfg->highest_bank_bit = 14;
++		cfg->ubwc_swizzle = 0x6;
++	}
++
+ 	if (adreno_is_a618(gpu))
+ 		cfg->highest_bank_bit = 14;
+ 
+@@ -786,7 +792,9 @@
+ 	if (adreno_is_a650_family(adreno_gpu) || adreno_is_a7xx(adreno_gpu))
+ 		uavflagprd_inv = 2;
+ 
+-	if (adreno_is_a610(adreno_gpu) || adreno_is_a702(adreno_gpu))
++	/* A613 uses 32-byte min access length (stock qcom,min-access-length = 0x20) */
++	if ((adreno_is_a610(adreno_gpu) && !adreno_is_a613(adreno_gpu)) ||
++	    adreno_is_a702(adreno_gpu))
+ 		min_acc_len_64b = true;
+ 
+ 	gpu_write(gpu, REG_A6XX_RB_NC_MODE_CNTL,
+diff -urN a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2025-12-01 07:42:10.000000000 +0900
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h	2026-12-09 02:57:49.315428026 +0900
+@@ -387,9 +387,15 @@
+ 	return adreno_is_revn(gpu, 540);
+ }
+ 
++static inline int adreno_is_a613(const struct adreno_gpu *gpu)
++{
++	return adreno_is_revn(gpu, 613);
++}
++
++/* the A613 takes every A610 path (same downstream setup) */
+ static inline int adreno_is_a610(const struct adreno_gpu *gpu)
+ {
+-	return adreno_is_revn(gpu, 610);
++	return adreno_is_revn(gpu, 610) || adreno_is_a613(gpu);
+ }
+ 
+ static inline int adreno_is_a618(const struct adreno_gpu *gpu)
+diff -urN a/drivers/soc/qcom/ubwc_config.c b/drivers/soc/qcom/ubwc_config.c
+--- a/drivers/soc/qcom/ubwc_config.c	2025-12-01 07:42:10.000000000 +0900
++++ b/drivers/soc/qcom/ubwc_config.c	2026-12-09 02:57:49.315997498 +0900
+@@ -122,6 +122,16 @@
+ 	.highest_bank_bit = 14,
+ };
+ 
++/* SM4450: UBWC 2.0 enc, UBWC 4.0 MDSS dec (0x40000000), HBB 14 for LPDDR4X */
++static const struct qcom_ubwc_cfg_data sm4450_data = {
++	.ubwc_enc_version = UBWC_2_0,
++	.ubwc_dec_version = UBWC_4_0,
++	.ubwc_swizzle = UBWC_SWIZZLE_ENABLE_LVL2 |
++			UBWC_SWIZZLE_ENABLE_LVL3,
++	.ubwc_bank_spread = true,
++	.highest_bank_bit = 14,
++};
++
+ static const struct qcom_ubwc_cfg_data sm6125_data = {
+ 	.ubwc_enc_version = UBWC_1_0,
+ 	.ubwc_dec_version = UBWC_3_0,
+@@ -254,6 +265,7 @@
+ 	{ .compatible = "qcom,sdm670", .data = &sdm670_data, },
+ 	{ .compatible = "qcom,sdm845", .data = &sdm845_data, },
+ 	{ .compatible = "qcom,sm4250", .data = &sm6115_data, },
++	{ .compatible = "qcom,sm4450", .data = &sm4450_data, },
+ 	{ .compatible = "qcom,sm6115", .data = &sm6115_data, },
+ 	{ .compatible = "qcom,sm6125", .data = &sm6125_data, },
+ 	{ .compatible = "qcom,sm6150", .data = &sm6150_data, },

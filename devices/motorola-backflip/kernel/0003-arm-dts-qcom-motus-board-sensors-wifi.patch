@@ -1,9 +1,9 @@
 diff --git a/arch/arm/boot/dts/qcom/qcom-msm7201a-motorola-motus.dts b/arch/arm/boot/dts/qcom/qcom-msm7201a-motorola-motus.dts
 new file mode 100644
-index 000000000..71a7fcd61
+index 000000000..4e4817ad0
 --- /dev/null
 +++ b/arch/arm/boot/dts/qcom/qcom-msm7201a-motorola-motus.dts
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,438 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Motorola Backflip (MB300, "motus")
@@ -55,16 +55,68 @@ index 000000000..71a7fcd61
 +	};
 +
 +	/*
-+	 * WLAN power is two GPIOs, not a PMIC rail (msm_sdcc2_setup_power in
-+	 * the stock board file): REG_ON (35) enables the module's own
-+	 * regulator, then RST_N (89) leaves reset, 100 ms apart.  The host
-+	 * IRQ (gpio 19) is the SDIO card interrupt line.
++	 * WLAN power is two GPIOs, not a PMIC rail (msm_sdcc2_setup_power):
++	 * REG_ON (35) switches the module's own LDO - modeled as the
++	 * host's vmmc - and RST_N (89) leaves reset 100 ms later (the
++	 * mmc core's pre/post power-on order does exactly that).
++	 * The host IRQ (gpio 19) is the SDIO card interrupt line.
 +	 */
++	keyboard-backlight {
++		compatible = "motorola,pm7500-keyboard-backlight";
++		/* camera flash burst trigger (FLSH_DRV_N via MPP22) */
++		strobe-gpios = <&gpio 76 GPIO_ACTIVE_HIGH>;
++	};
++	/*
++	 * OSRAM SFH7743 proximity sensor: power enable on gpio 16, latched
++	 * presence output on gpio 29 (high = something close).  Not on i2c.
++	 */
++	/*
++	 * The aDSP (QDSP5) and the SMI pool the stock kernels shared with
++	 * it.  Same block as the Dream; the camera VFE task and audio run
++	 * on it.
++	 */
++	adsp@ac000000 {
++		compatible = "qcom,msm7201a-qdsp5";
++		reg = <0xac000000 0xd00000>,
++		      <0x02800000 0x800000>;
++		reg-names = "adsp", "pmem";
++		interrupts = <23 IRQ_TYPE_EDGE_RISING>;	/* ADSP_A9_A11 */
++		clocks = <&pcom_clk PCOM_VFE_CLK>, <&pcom_clk PCOM_VDC_CLK>;
++		clock-names = "vfe_clk", "vdc_clk";
++	};
++
++	/*
++	 * The PM7500 charger is modem-owned; this glue exposes the
++	 * "charger" supply that the HTC battery RPC driver switches and
++	 * tells the modem the cable type / allowed input current.
++	 */
++	charger {
++		compatible = "motorola,msm7x01-charger";
++	};
++
++	proximity {
++		compatible = "motorola,sfh7743";
++		enable-gpios = <&gpio 16 GPIO_ACTIVE_HIGH>;
++		sense-gpios = <&gpio 29 GPIO_ACTIVE_HIGH>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&motus_prox_default>;
++	};
++
++
 +	wifi_pwrseq: wifi-pwrseq {
 +		compatible = "mmc-pwrseq-simple";
-+		enable-gpios = <&gpio 35 GPIO_ACTIVE_HIGH>;
 +		reset-gpios = <&gpio 89 GPIO_ACTIVE_LOW>;
 +		post-power-on-delay-ms = <150>;
++	};
++
++	reg_wlan: regulator-wlan {
++		compatible = "regulator-fixed";
++		regulator-name = "wlan-ldo";
++		regulator-min-microvolt = <2850000>;
++		regulator-max-microvolt = <2850000>;
++		gpio = <&gpio 35 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <100000>;
 +	};
 +};
 +
@@ -112,10 +164,13 @@ index 000000000..71a7fcd61
 +
 +/* BCM4325 combo chip on SDCC2, handled by b43 (SDIO id 0x431c) */
 +&sdc2 {
++	vmmc-supply = <&reg_wlan>;
 +	non-removable;
 +	cap-sdio-irq;
 +	keep-power-in-suspend;
 +	mmc-pwrseq = <&wifi_pwrseq>;
++	/* the card's ALERTn is a TLMM pin, not the PL180's DAT1 */
++	sdio-irq-gpios = <&gpio 19 IRQ_TYPE_EDGE_FALLING>;
 +	bus-width = <4>;
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&motus_sdc2_default>;
@@ -209,33 +264,74 @@ index 000000000..71a7fcd61
 +			       "0",  "0", "1";
 +	};
 +
-+	/* AK8973 compass, data-ready on gpio 58 */
++	/* AK8973 compass, data-ready on gpio 58, reset on gpio 57 */
 +	magnetometer@1c {
 +		compatible = "akm,ak8973";
 +		reg = <0x1c>;
 +		interrupts-extended = <&gpio 58 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&gpio 57 GPIO_ACTIVE_LOW>;
++	};
++
++	/* TI bq27505 fuel gauge (legacy-command family, like bq27500) */
++	battery@55 {
++		compatible = "ti,bq27505";
++		reg = <0x55>;
 +	};
 +
 +	/*
-+	 * Still to be written up as mainline drivers from the stock
-+	 * sources, listed with the constants they will need (all from
-+	 * board-mot.h / board-mot-7x01a.c):
++	 * LM3535 panel backlight (bank A) + ambient light sensor;
++	 * INT/ALSF open-drain interrupt on gpio 31, E1B shared with
++	 * the camera strobe path later. Board calibration comes from
++	 * the factory set built into the driver; resistor/boundaries
++	 * documented here for the record.
++	 */
++	backlight@38 {
++		compatible = "ti,lm3535";
++		reg = <0x38>;
++		interrupts-extended = <&gpio 31 IRQ_TYPE_EDGE_FALLING>;
++	};
++
++	/*
++	 * Front capacitive touchscreen: Key08/Q5100 (i2c 0x11). INT is
++	 * level-low on gpio 41, reset is active-low on gpio 84. The chip
++	 * also reports the keyboard slide switch (SW_LID) in its message
++	 * stream; the rear trackpad is a sibling minipad at 0x54.
++	 */
++	touchscreen@11 {
++		compatible = "motorola,key08";
++		reg = <0x11>;
++		interrupts-extended = <&gpio 41 IRQ_TYPE_LEVEL_LOW>;
++		reset-gpios = <&gpio 84 GPIO_ACTIVE_HIGH>;
++		touchscreen-size-x = <320>;
++		touchscreen-size-y = <480>;
++	};
++
++	/*
++	 * Micron MT9P012 5 MP Bayer camera (parallel into the MSM VFE).
++	 * Probe only for now: power, MCLK and model id.
++	 */
++	camera@36 {
++		compatible = "micron,mt9p012";
++		reg = <0x36>;
++		reset-gpios = <&gpio 99 GPIO_ACTIVE_HIGH>;
++		powerdown-gpios = <&gpio 98 GPIO_ACTIVE_HIGH>;
++		clocks = <&pcom_clk PCOM_VFE_CLK>;
++		clock-frequency = <24000000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&motus_cam_default>;
++	};
++
++	/*
++	 * LM3535 backlight is now a driver (0006). Still to be written
++	 * up as mainline drivers from the stock sources, listed with
++	 * the constants they will need (all from board-mot.h /
++	 * board-mot-7x01a.c):
 +	 *
 +	 * touchscreen@11 - Motorola/Quantum "key08" slide PCB: capacitive
 +	 *   touchscreen + keyboard-flip slider (SW_LID), irq gpio 41; the
 +	 *   stock driver also speaks to a second client at 0x5f for the
 +	 *   button backlight.  drivers/input/touchscreen/key08.c, 2430
 +	 *   lines, also the minipad variant at 0x54 (irq gpio 83).
-+	 *
-+	 * backlight@38 - TI LM3535 BL/LED driver, irq gpio 31, and the
-+	 *   ambient-light ADC inside it (the stock "als" device and its
-+	 *   als_z0..z3_motus calibration constants live in
-+	 *   drivers/leds/leds-lm3535.c); in-tree leds-lm3532 is NOT
-+	 *   register compatible.
-+	 *
-+	 * battery@55 - TI bq27505 fuel gauge, irq gpio 49; add the chip
-+	 *   to drivers/power/supply/bq27xxx_battery_i2c.c (BQ2750x is in
-+	 *   the datasheet family, control-status quirks like bq27500-1).
 +	 *
 +	 * proximity - Osram SFH7743, NOT on i2c: bit-banged, enable gpio
 +	 *   16, interrupt gpio 29 (drivers/input/misc/sfh7743.c plus the
@@ -267,6 +363,41 @@ index 000000000..71a7fcd61
 +		};
 +	};
 +
++	/* Camera: MCLK on gpio 15 (alt1), sensor PWDN/RST on 98/99 */
++	motus_cam_default: motus-cam-default-state {
++		mclk-pins {
++			pins = "gpio15";
++			function = "alt1";
++			drive-strength = <16>;
++			bias-pull-down;
++			output-enable;
++		};
++
++		ctrl-pins {
++			pins = "gpio98", "gpio99";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	/* SFH7743 proximity: enable output (16), presence input (29, pull-up) */
++	motus_prox_default: motus-prox-default-state {
++		enable-pins {
++			pins = "gpio16";
++			function = "gpio";
++			drive-strength = <2>;
++			output-low;
++		};
++
++		sense-pins {
++			pins = "gpio29";
++			function = "gpio";
++			bias-pull-up;
++			input-enable;
++		};
++	};
++
 +	/* SDC2: cmd/dat with pull-ups, the clock left off (67 unused) */
 +	motus_sdc2_default: motus-sdc2-default-state {
 +		csdet-pins {
@@ -291,6 +422,13 @@ index 000000000..71a7fcd61
 +			bias-pull-up;
 +			drive-strength = <8>;
 +			output-enable;
++		};
++
++		/* WLAN_HOST_IRQ: plain input, pulled up (stock GPIO_CFG(19,...)) */
++		irq-pins {
++			pins = "gpio19";
++			function = "gpio";
++			bias-pull-up;
 +		};
 +	};
 +

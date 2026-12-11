@@ -1,0 +1,501 @@
+diff --git a/drivers/staging/qcom-qdsp5/qdsp5_glue.c b/drivers/staging/qcom-qdsp5/qdsp5_glue.c
+new file mode 100644
+index 000000000..f0c6b43b2
+--- /dev/null
++++ b/drivers/staging/qcom-qdsp5/qdsp5_glue.c
+@@ -0,0 +1,279 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Device tree glue for the vendor QDSP5 drivers: the aDSP window, its
++ * interrupt and clocks, the pmem_adsp pool, and the start of each part
++ * in the order the Android msm kernels' initcalls ran them.
++ */
++
++#include <linux/clk.h>
++#include <linux/file.h>
++#include <linux/io.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <video/msm7201a-fb.h>
++
++#include "rpc_compat.h"
++#include "board_compat.h"
++#include "msm_adsp_mach.h"
++
++void __iomem *qdsp5_ad5_base;
++int qdsp5_irq;
++struct device *qdsp5_dev;
++
++int msm_adsp_probe(struct platform_device *pdev);
++int qdsp5_audpp_init(void);
++int qdsp5_snd_init(struct msm_snd_endpoints *epts);
++int qdsp5_audio_out_init(void);
++int qdsp5_audio_in_init(void);
++int qdsp5_audio_mp3_init(void);
++
++static unsigned int probe_cam;
++module_param(probe_cam, uint, 0444);
++MODULE_PARM_DESC(probe_cam, "probe the camera DSP tasks at load");
++
++static void cam_probe_event(void *driver_data, unsigned id, size_t len,
++			    void (*getevent)(void *ptr, size_t len))
++{
++}
++
++static struct msm_adsp_ops cam_probe_ops = {
++	.event = cam_probe_event,
++};
++
++struct clk *qdsp5_clk_get(const char *name)
++{
++	struct clk *clk = devm_clk_get_optional(qdsp5_dev, name);
++
++	if (IS_ERR_OR_NULL(clk)) {
++		dev_warn(qdsp5_dev, "no clock %s\n", name);
++		return NULL;
++	}
++	return clk;
++}
++
++/* --- /dev/pmem_adsp: buffers userspace shares with the aDSP ------------- */
++
++static phys_addr_t pmem_base;
++static resource_size_t pmem_size;
++static void __iomem *pmem_kva;
++
++static int pmem_adsp_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	unsigned long size = vma->vm_end - vma->vm_start;
++
++	if (vma->vm_pgoff || size > pmem_size)
++		return -EINVAL;
++	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
++	return remap_pfn_range(vma, vma->vm_start, pmem_base >> PAGE_SHIFT,
++			       size, vma->vm_page_prot);
++}
++
++static const struct file_operations pmem_adsp_fops = {
++	.owner	= THIS_MODULE,
++	.mmap	= pmem_adsp_mmap,
++};
++
++static struct miscdevice pmem_adsp_misc = {
++	.minor	= MISC_DYNAMIC_MINOR,
++	.name	= "pmem_adsp",
++	.fops	= &pmem_adsp_fops,
++	.mode	= 0660,
++};
++
++/* android pmem's lookup: the whole pool for any open of /dev/pmem_adsp */
++int get_pmem_file(int fd, unsigned long *start, unsigned long *vstart,
++		  unsigned long *len, struct file **filp)
++{
++	struct file *file = fget(fd);
++
++	if (!file)
++		return -EBADF;
++	if (file->f_op != &pmem_adsp_fops) {
++		fput(file);
++		return -EINVAL;
++	}
++	*start = pmem_base;
++	*vstart = (unsigned long)pmem_kva;
++	*len = pmem_size;
++	*filp = file;
++	return 0;
++}
++
++void put_pmem_file(struct file *file)
++{
++	fput(file);
++}
++
++/* MSMFB_BLIT's sources: decoded video frames in pmem_adsp */
++static int qdsp5_fb_pmem_get(int fd, unsigned long *start, unsigned long *len,
++			     struct file **file)
++{
++	unsigned long vstart;
++
++	return get_pmem_file(fd, start, &vstart, len, file);
++}
++
++/* --- audio endpoints (board-trout.c) --------------------------------------- */
++
++#define SND(num, desc) { .name = desc, .id = num }
++static struct snd_endpoint trout_snd_endpoints_list[] = {
++	SND(0, "HANDSET"),
++	SND(1, "SPEAKER"),
++	SND(2, "HEADSET"),
++	SND(3, "BT"),
++	SND(44, "BT_EC_OFF"),
++	SND(10, "HEADSET_AND_SPEAKER"),
++	SND(256, "CURRENT"),
++
++	/* Bluetooth accessories */
++	SND(12, "HTC BH S100"),
++	SND(13, "HTC BH M100"),
++	SND(14, "Motorola H500"),
++	SND(15, "Nokia HS-36W"),
++	SND(16, "PLT 510v.D"),
++	SND(17, "M2500 by Plantronics"),
++	SND(18, "Nokia HDW-3"),
++	SND(19, "HBH-608"),
++	SND(20, "HBH-DS970"),
++	SND(21, "i.Tech BlueBAND"),
++	SND(22, "Nokia BH-800"),
++	SND(23, "Motorola H700"),
++	SND(24, "HTC BH M200"),
++	SND(25, "Jabra JX10"),
++	SND(26, "320Plantronics"),
++	SND(27, "640Plantronics"),
++	SND(28, "Jabra BT500"),
++	SND(29, "Motorola HT820"),
++	SND(30, "HBH-IV840"),
++	SND(31, "6XXPlantronics"),
++	SND(32, "3XXPlantronics"),
++	SND(33, "HBH-PV710"),
++	SND(34, "Motorola H670"),
++	SND(35, "HBM-300"),
++	SND(36, "Nokia BH-208"),
++	SND(37, "Samsung WEP410"),
++	SND(38, "Jabra BT8010"),
++	SND(39, "Motorola S9"),
++	SND(40, "Jabra BT620s"),
++	SND(41, "Nokia BH-902"),
++	SND(42, "HBH-DS220"),
++	SND(43, "HBH-DS980"),
++};
++#undef SND
++
++static struct msm_snd_endpoints trout_snd_endpoints = {
++	.endpoints = trout_snd_endpoints_list,
++	.num = ARRAY_SIZE(trout_snd_endpoints_list),
++};
++
++/* --- probe --------------------------------------------------------------- */
++
++static int qdsp5_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++	int ret;
++
++	if (qdsp5_dev)
++		return -EBUSY;
++	qdsp5_dev = dev;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		goto err;
++
++	qdsp5_ad5_base = devm_platform_ioremap_resource_byname(pdev, "adsp");
++	if (IS_ERR(qdsp5_ad5_base)) {
++		ret = PTR_ERR(qdsp5_ad5_base);
++		goto err;
++	}
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmem");
++	if (!res) {
++		ret = dev_err_probe(dev, -EINVAL, "no pmem pool\n");
++		goto err;
++	}
++	pmem_base = res->start;
++	pmem_size = resource_size(res);
++	pmem_kva = devm_ioremap_wc(dev, pmem_base, pmem_size);
++	if (!pmem_kva) {
++		ret = -ENOMEM;
++		goto err;
++	}
++	qdsp5_irq = platform_get_irq(pdev, 0);
++	if (qdsp5_irq < 0) {
++		ret = qdsp5_irq;
++		goto err;
++	}
++
++	ret = misc_register(&pmem_adsp_misc);
++	if (ret)
++		goto err;
++	msmfb_set_pmem_ops(qdsp5_fb_pmem_get, put_pmem_file);
++
++	/* the order of the vendor kernels' initcalls */
++	ret = qdsp5_audpp_init();
++	if (!ret)
++		ret = msm_adsp_probe(pdev);
++	if (!ret)
++		ret = qdsp5_snd_init(&trout_snd_endpoints);
++	if (!ret)
++		ret = qdsp5_audio_out_init();
++	if (!ret)
++		ret = qdsp5_audio_in_init();
++	if (!ret)
++		ret = qdsp5_audio_mp3_init();
++	if (ret) {
++		/* no unwinding past this point: keep what started */
++		dev_err(dev, "start failed: %d\n", ret);
++		return 0;
++	}
++
++	if (probe_cam) {
++		struct msm_adsp_module *m;
++		int r;
++
++		r = msm_adsp_get("QCAMTASK", &m, &cam_probe_ops, NULL);
++		dev_info(dev, "camera probe QCAMTASK get: %d\n", r);
++		if (!r)
++			msm_adsp_put(m);
++		r = msm_adsp_get("VFETASK", &m, &cam_probe_ops, NULL);
++		dev_info(dev, "camera probe VFETASK get: %d\n", r);
++		if (!r)
++			msm_adsp_put(m);
++	}
++	dev_info(dev, "aDSP at %pR, pmem_adsp %pa+%pa\n",
++		 platform_get_resource_byname(pdev, IORESOURCE_MEM, "adsp"),
++		 &pmem_base, &pmem_size);
++	return 0;
++
++err:
++	qdsp5_dev = NULL;
++	return ret;
++}
++
++static const struct of_device_id qdsp5_of_match[] = {
++	{ .compatible = "qcom,msm7201a-qdsp5" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, qdsp5_of_match);
++
++static struct platform_driver qdsp5_driver = {
++	.probe	= qdsp5_probe,
++	.driver	= {
++		.name			= "qcom-qdsp5",
++		.of_match_table		= qdsp5_of_match,
++		.suppress_bind_attrs	= true,	/* cannot be unbound */
++	},
++};
++/* no module_exit: the vendor code cannot be torn down, so it stays */
++static int __init qdsp5_init(void)
++{
++	return platform_driver_register(&qdsp5_driver);
++}
++module_init(qdsp5_init);
++
++MODULE_DESCRIPTION("Qualcomm QDSP5 (MSM7x01 aDSP) drivers");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/staging/qcom-qdsp5/rpc_compat.c b/drivers/staging/qcom-qdsp5/rpc_compat.c
+new file mode 100644
+index 000000000..ff9d03c9f
+--- /dev/null
++++ b/drivers/staging/qcom-qdsp5/rpc_compat.c
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The Android msm router's msm_rpc_* API, as the qdsp5 code uses it, on
++ * the SMD RPC router's raw endpoints. Messages carry their full ONCRPC
++ * headers, as with the vendor router: a written CALL goes to the server
++ * the endpoint is connected to, a written REPLY to the sender of the last
++ * CALL read from it.
++ */
++
++#include <linux/atomic.h>
++#include <linux/module.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
++#include <linux/soc/qcom/smd-rpcrouter.h>
++
++#include "rpc_compat.h"
++
++#define RPC_TYPE_CALL	0
++#define RPC_TYPE_REPLY	1
++
++struct msm_rpc_endpoint {
++	struct oncrpc_ept *ept;
++	unsigned int flags;
++	/* connected server, if any (pid ~0: none) */
++	u32 dst_pid, dst_cid, dst_prog, dst_vers;
++	/* who to reply to: the last CALL read */
++	u32 reply_pid, reply_cid, reply_xid;
++	bool can_reply;
++};
++
++static atomic_t compat_xid = ATOMIC_INIT(0x7f000000);	/* apart from the router's */
++
++static struct msm_rpc_endpoint *compat_new(void)
++{
++	struct msm_rpc_endpoint *e = kzalloc(sizeof(*e), GFP_KERNEL);
++
++	if (!e)
++		return ERR_PTR(-ENOMEM);
++	e->ept = oncrpc_ept_open();
++	if (IS_ERR(e->ept)) {
++		void *err = e->ept;
++
++		kfree(e);
++		return err;
++	}
++	e->dst_pid = ~0;
++	return e;
++}
++
++struct msm_rpc_endpoint *msm_rpc_open(void)
++{
++	return compat_new();
++}
++
++struct msm_rpc_endpoint *msm_rpc_connect(uint32_t prog, uint32_t vers,
++					 unsigned flags)
++{
++	struct msm_rpc_endpoint *e;
++	u32 pid, cid, found;
++	int ret;
++
++	/* the modem announces its programs right after the router's HELLO */
++	ret = oncrpc_find_server(prog, vers, &pid, &cid, &found, 10 * HZ);
++	if (ret) {
++		/*
++		 * The ADSP atom/mtoa versions are AMSS-specific hashes; the
++		 * vendor kernels pick them by CONFIG_MSM_AMSS_VERSION, which
++		 * may not match this modem's image.  Any version of the
++		 * program is fine for the rpc_* compatibility layer.
++		 */
++		pr_info("adsp: prog %#x vers %#x not found, using any version\n",
++			prog, vers);
++		ret = oncrpc_find_server(prog, ONCRPC_VERS_ANY, &pid, &cid,
++					 &found, 10 * HZ);
++	}
++	if (ret)
++		return ERR_PTR(ret);
++	e = compat_new();
++	if (IS_ERR(e))
++		return e;
++	e->flags = flags;
++	e->dst_pid = pid;
++	e->dst_cid = cid;
++	e->dst_prog = prog;
++	e->dst_vers = found;
++	return e;
++}
++
++uint32_t msm_rpc_get_vers(struct msm_rpc_endpoint *e)
++{
++	return e->dst_vers;
++}
++
++int msm_rpc_close(struct msm_rpc_endpoint *e)
++{
++	if (IS_ERR_OR_NULL(e))
++		return 0;
++	oncrpc_ept_close(e->ept);
++	kfree(e);
++	return 0;
++}
++
++int msm_rpc_write(struct msm_rpc_endpoint *e, void *data, int len)
++{
++	const __be32 *w = data;
++	int ret;
++
++	if (len < 8)
++		return -EINVAL;
++	if (be32_to_cpu(w[1]) == RPC_TYPE_CALL) {
++		if (e->dst_pid == ~0U)
++			return -ENOTCONN;
++		ret = oncrpc_ept_send(e->ept, e->dst_pid, e->dst_cid, data, len);
++	} else {
++		if (!e->can_reply || w[0] != cpu_to_be32(e->reply_xid))
++			return -EINVAL;
++		e->can_reply = false;
++		ret = oncrpc_ept_send(e->ept, e->reply_pid, e->reply_cid,
++				      data, len);
++	}
++	return ret ? ret : len;
++}
++
++int msm_rpc_read(struct msm_rpc_endpoint *e, void **data, unsigned len,
++		 long timeout)
++{
++	u32 pid, cid;
++	__be32 *w;
++	int ret;
++
++	ret = oncrpc_ept_recv(e->ept, data, &pid, &cid,
++			      timeout < 0 ? MAX_SCHEDULE_TIMEOUT : timeout);
++	if (ret < 0)
++		return ret;
++	w = *data;
++	if (ret >= 8 && be32_to_cpu(w[1]) == RPC_TYPE_CALL) {
++		e->reply_pid = pid;
++		e->reply_cid = cid;
++		e->reply_xid = be32_to_cpu(w[0]);
++		e->can_reply = true;
++	}
++	return ret;
++}
++
++void msm_rpc_setup_req(struct rpc_request_hdr *hdr, uint32_t prog,
++		       uint32_t vers, uint32_t proc)
++{
++	memset(hdr, 0, sizeof(*hdr));
++	hdr->xid = cpu_to_be32(atomic_inc_return(&compat_xid));
++	hdr->type = cpu_to_be32(RPC_TYPE_CALL);
++	hdr->rpc_vers = cpu_to_be32(2);
++	hdr->prog = cpu_to_be32(prog);
++	hdr->vers = cpu_to_be32(vers);
++	hdr->procedure = cpu_to_be32(proc);
++}
++
++int msm_rpc_register_server(struct msm_rpc_endpoint *e, uint32_t prog,
++			    uint32_t vers)
++{
++	return oncrpc_ept_register_server(e->ept, prog, vers);
++}
++
++int msm_rpc_call_reply(struct msm_rpc_endpoint *e, uint32_t proc,
++		       void *request, int request_size,
++		       void *reply, int reply_max_size, long timeout)
++{
++	struct rpc_request_hdr *req = request;
++	struct rpc_reply_hdr *rep;
++	int ret;
++
++	if (request_size < (int)sizeof(*req))
++		return -EINVAL;
++	msm_rpc_setup_req(req, e->dst_prog, e->dst_vers, proc);
++	ret = msm_rpc_write(e, req, request_size);
++	if (ret < 0)
++		return ret;
++
++	for (;;) {
++		ret = msm_rpc_read(e, (void **)&rep, -1, timeout);
++		if (ret < 0)
++			return ret;
++		/* calls and late replies to earlier, timed out calls */
++		if (ret < 12 || be32_to_cpu(rep->type) != RPC_TYPE_REPLY ||
++		    rep->xid != req->xid) {
++			kfree(rep);
++			continue;
++		}
++		if (ret < (int)sizeof(*rep) ||
++		    be32_to_cpu(rep->reply_stat) != RPCMSG_REPLYSTAT_ACCEPTED)
++			ret = -EPERM;
++		else if (be32_to_cpu(rep->data.acc_hdr.accept_stat) !=
++			 RPC_ACCEPTSTAT_SUCCESS)
++			ret = -EINVAL;
++		else if (!reply)
++			ret = 0;
++		else if (ret > reply_max_size)
++			ret = -ENOMEM;
++		else
++			memcpy(reply, rep, ret);
++		kfree(rep);
++		return ret;
++	}
++}
++
++int msm_rpc_call(struct msm_rpc_endpoint *e, uint32_t proc,
++		 void *request, int request_size, long timeout)
++{
++	return msm_rpc_call_reply(e, proc, request, request_size, NULL, 0,
++				  timeout);
++}

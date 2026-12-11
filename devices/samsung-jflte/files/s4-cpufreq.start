@@ -1,0 +1,16 @@
+#!/bin/sh
+# Galaxy S4 (Krait, cpufreq-dt): schedutil has no frequency invariance on
+# these 32-bit cores, overestimates load and kept all four at 1.89 GHz
+# while 98% idle: the phone got too hot to hold. ondemand rests at 384 MHz
+# and still jumps to full speed on real load (touch, page drawing).
+# Runs after the shell's start-up loop, which sets schedutil for a minute.
+(
+	sleep 75
+	for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		echo ondemand > "$f" 2>/dev/null
+	done
+	d=/sys/devices/system/cpu/cpufreq/ondemand
+	[ -d "$d" ] || exit 0
+	echo 70 > "$d"/up_threshold
+	echo 4 > "$d"/sampling_down_factor
+) &

@@ -15,7 +15,11 @@ export component Wallpaper inherits Rectangle {
     Rectangle { background: #000000.with-alpha(root.dim); animate background { duration: Theme.slow; } }
 }
 
-// ---------- Notifica: tocca per aprire, scorri di lato per eliminare ----------
+// ---------- A notification: tap to open, the arrow to expand, drag sideways to remove ----------
+// Collapsed it shows two lines; expanded, the whole text and its actions
+// (Reply, Play) under it. The card follows the finger; let go past a third
+// of the width (or with a quick flick) and it slides out and the cards
+// under it close the gap, then it is removed
 export component NotifCard inherits Rectangle {
     in property <NotifItem> item;
     in property <bool> compact: false;
@@ -23,54 +27,125 @@ export component NotifCard inherits Rectangle {
     in property <bool> last: true;
     callback open();
     callback dismiss();
+    // answer (opens the reply card at the top), play a voice message (actions: 1, 2)
+    callback ask-reply();
+    callback play();
     property <length> dx: 0px;
     property <bool> gone: false;
-    height: 76px;
+    property <bool> expanded: false;
+    property <bool> sliding: false;
+    // a quick flick counts too: speed of the last move
+    property <length> last-x;
+    property <duration> last-t;
+    property <float> vel: 0;
+    property <length> tw: root.width - 66px - 52px;
+    property <length> body-h: root.expanded ? min(240px, max(38px, full.preferred-height)) : min(38px, full.preferred-height);
+    property <length> act-h: root.expanded && root.item.actions > 0 ? 46px : 0px;
+    property <length> want-h: max(76px, 38px + root.body-h + 14px + (root.item.progress >= 0 ? 8px : 0px)) + root.act-h;
+    height: root.gone ? 0px : root.want-h;
+    animate height { duration: root.gone ? 220ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+    clip: root.gone;
+    Timer {
+        interval: 230ms; running: root.gone;
+        triggered => { self.running = false; root.dismiss(); }
+    }
+    // the wrapped text measured at the card's width (not drawn)
+    full := Text { visible: false; width: root.tw; text: root.item.text; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
     Rectangle {
-        x: root.gone ? (root.dx > 0 ? root.width * 1.2 : -root.width * 1.2) : root.dx;
-        width: root.width; height: root.height;
-        opacity: 1 - min(1, abs(self.x) / (root.width * 0.9));
-        animate x { duration: nt.pressed ? 0ms : 420ms; easing: spring(0.25); }
+        x: root.gone ? (root.dx >= 0 ? root.width * 1.1 : -root.width * 1.1) : root.dx;
+        width: root.width; height: root.want-h;
+        opacity: 1 - min(0.9, abs(self.x) / root.width);
+        animate x { duration: root.sliding ? 0ms : 260ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
         border-top-left-radius: root.first || abs(root.dx) > 2px ? 24px : 6px;
         border-top-right-radius: root.first || abs(root.dx) > 2px ? 24px : 6px;
         border-bottom-left-radius: root.last || abs(root.dx) > 2px ? 24px : 6px;
         border-bottom-right-radius: root.last || abs(root.dx) > 2px ? 24px : 6px;
-        animate border-top-left-radius, border-top-right-radius, border-bottom-left-radius, border-bottom-right-radius { duration: 300ms; easing: spring(0.3); }
+        animate border-top-left-radius, border-top-right-radius, border-bottom-left-radius, border-bottom-right-radius { duration: 240ms; easing: Theme.ease; }
         background: nt.pressed && abs(root.dx) < 6px ? Theme.container-highest : Theme.container-high;
         animate background { duration: Theme.fast; }
+        nt := TouchArea {
+            moved => {
+                if (!root.sliding && abs(self.mouse-x - self.pressed-x) > 8px) { root.sliding = true; }
+                if (root.sliding) {
+                    root.vel = (self.mouse-x - root.last-x) / max(1ms, animation-tick() - root.last-t) * 1ms / 1px;
+                    root.last-x = self.mouse-x; root.last-t = animation-tick();
+                    root.dx = self.mouse-x - self.pressed-x;
+                }
+            }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.sliding = false; root.vel = 0; root.last-x = self.mouse-x; root.last-t = animation-tick();
+                }
+                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    if (root.sliding) {
+                        // past a third, or flicked the same way it was dragged
+                        if (abs(root.dx) > root.width / 3 || (abs(root.vel) > 0.8 && abs(root.dx) > 24px && root.vel * root.dx / 1px > 0)) {
+                            root.gone = true;
+                        } else {
+                            root.dx = 0px;
+                        }
+                    } else if (ev.kind == PointerEventKind.up && abs(root.dx) < 6px) {
+                        root.open();
+                    }
+                    root.sliding = false;
+                }
+            }
+        }
         Rectangle {
-            x: 14px; width: 40px; height: 40px; border-radius: 20px;
+            x: 14px; y: 18px; width: 40px; height: 40px; border-radius: 20px;
             background: root.item.android ? Theme.tertiary-container : Theme.primary-container;
             Icon { d: root.item.glyph; size: 22px; tint: root.item.android ? Theme.on-tertiary-container : Theme.on-primary-container; }
         }
-        VerticalLayout {
-            x: 66px; width: parent.width - 80px;
-            alignment: center; spacing: 2px;
-            HorizontalLayout {
-                spacing: 6px;
-                Text { text: root.item.app; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; }
-                Text { text: "· " + root.item.time; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; vertical-alignment: center; }
-                Rectangle { }
-            }
-            Text { text: root.item.text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 38px; }
-            // work in progress (an install, a download): a bar under the text
-            if root.item.progress >= 0: Rectangle {
-                height: 4px; border-radius: 2px; background: Theme.container-highest;
-                Rectangle {
-                    x: 0; height: parent.height; border-radius: 2px; background: Theme.primary;
-                    width: parent.width * max(0.04, min(1, root.item.progress));
-                    animate width { duration: 300ms; easing: Theme.ease; }
-                }
+        HorizontalLayout {
+            x: 66px; y: 14px; width: root.tw; height: 22px;
+            spacing: 6px;
+            Text { text: root.item.app; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+            Text { text: "· " + root.item.time; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; vertical-alignment: center; }
+            Rectangle { }
+        }
+        Rectangle {
+            x: 66px; y: 38px; width: root.tw; height: root.body-h; clip: true;
+            animate height { duration: 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+            Text {
+                x: 0; y: 0; width: parent.width; height: root.expanded ? full.preferred-height : 38px;
+                text: root.item.text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+                wrap: word-wrap; overflow: elide; vertical-alignment: top;
             }
         }
-        nt := TouchArea {
-            moved => { root.dx = self.mouse-x - self.pressed-x; }
-            pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.up) {
-                    if (abs(root.dx) > 100px) { root.gone = true; root.dismiss(); }
-                    else if (abs(root.dx) < 6px) { root.open(); }
-                    root.dx = root.gone ? root.dx : 0px;
-                }
+        // work in progress (an install, a download): a bar under the text
+        if root.item.progress >= 0: Rectangle {
+            x: 66px; y: 38px + root.body-h + 6px; width: root.tw; height: 4px; border-radius: 2px; background: Theme.container-highest;
+            Rectangle {
+                x: 0; height: parent.height; border-radius: 2px; background: Theme.primary;
+                width: parent.width * max(0.04, min(1, root.item.progress));
+                animate width { duration: 300ms; easing: Theme.ease; }
+            }
+        }
+        // the arrow: expand or collapse (only when there is more to see)
+        if full.preferred-height > 40px || root.item.actions > 0: Rectangle {
+            x: parent.width - 48px; y: 14px; width: 36px; height: 36px; border-radius: 18px;
+            background: xa.pressed ? Theme.state-pressed : Theme.container-highest;
+            Icon { d: root.expanded ? Icons.expand-less : Icons.expand-more; size: 22px; tint: Theme.on-surface; }
+            xa := TouchArea { clicked => { root.expanded = !root.expanded; } }
+        }
+        // Reply / Play under the text when expanded: tonal pills with an icon
+        if root.expanded && root.item.actions > 0: HorizontalLayout {
+            x: 66px; y: root.want-h - 46px; height: 36px; spacing: 8px; alignment: start;
+            if Math.mod(root.item.actions, 2) == 1: Rectangle {
+                width: rl.preferred-width + 50px; border-radius: 18px;
+                background: ra.pressed ? Theme.secondary-container.darker(0.12) : Theme.secondary-container;
+                animate background { duration: Theme.fast; }
+                Icon { x: 14px; d: Icons.reply; size: 18px; tint: Theme.on-secondary-container; }
+                rl := Text { x: 38px; height: parent.height; vertical-alignment: center; text: @tr("Reply"); color: Theme.on-secondary-container; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+                ra := TouchArea { clicked => { root.ask-reply(); } }
+            }
+            if root.item.actions >= 2: Rectangle {
+                width: pl.preferred-width + 50px; border-radius: 18px;
+                background: pa.pressed ? Theme.secondary-container.darker(0.12) : Theme.secondary-container;
+                animate background { duration: Theme.fast; }
+                Icon { x: 14px; d: Icons.play-f; size: 18px; tint: Theme.on-secondary-container; }
+                pl := Text { x: 38px; height: parent.height; vertical-alignment: center; text: @tr("Play"); color: Theme.on-secondary-container; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+                pa := TouchArea { clicked => { root.play(); } }
             }
         }
     }
@@ -155,6 +230,11 @@ export component LockAuth inherits Rectangle {
     // landscape: what to do and Cancel on the left, the keys on the right
     property <bool> land: root.width > root.height;
     property <length> hw: root.land ? root.width / 2 : root.width;
+    // portrait: the title and the keys as one block in the middle of the
+    // screen (it sat at a fixed distance from the top: too high on tall
+    // screens), never over Cancel
+    property <length> block: root.kind == 1 ? 388px : 346px;
+    property <length> shift: max(40px, min((root.height - root.block) / 2, root.height - 126px - root.block)) - 96px;
     function code-of-path() -> string {
         return (root.path.length > 0 ? root.path[0] + "" : "") + (root.path.length > 1 ? root.path[1] + "" : "") + (root.path.length > 2 ? root.path[2] + "" : "")
             + (root.path.length > 3 ? root.path[3] + "" : "") + (root.path.length > 4 ? root.path[4] + "" : "") + (root.path.length > 5 ? root.path[5] + "" : "")
@@ -188,21 +268,24 @@ export component LockAuth inherits Rectangle {
     TouchArea { }
     property <color> ink: root.set-mode ? Theme.on-surface : #ffffff;
     Text {
-        x: 0; y: root.land ? root.height / 2 - 70px : 96px; width: root.hw;
-        text: root.wrong ? (root.set-mode ? "They don't match, try again" : root.kind == 1 ? "Wrong PIN" : "Wrong pattern")
-            : root.set-mode ? (root.first == "" ? (root.kind == 1 ? "Choose a PIN (4 to 8 digits)" : "Draw a pattern (4 dots or more)") : (root.kind == 1 ? "Type it again" : "Draw it again"))
-            : (root.kind == 1 ? "Enter your PIN" : "Draw your pattern");
+        x: 0; y: root.land ? root.height / 2 - 70px : 96px + root.shift; width: root.hw;
+        text: root.wrong ? (root.set-mode ? @tr("They don't match, try again") : root.kind == 1 ? @tr("Wrong PIN") : @tr("Wrong pattern"))
+            : root.set-mode ? (root.first == "" ? (root.kind == 1 ? @tr("Choose a PIN (4 to 8 digits)") : @tr("Draw a pattern (4 dots or more)")) : (root.kind == 1 ? @tr("Type it again") : @tr("Draw it again")))
+            : (root.kind == 1 ? @tr("Enter your PIN") : @tr("Draw your pattern"));
         color: root.wrong ? Theme.error : root.ink; font-family: Theme.body; font-size: 18px; font-weight: 500; horizontal-alignment: center;
     }
     if root.kind == 1: HorizontalLayout {
         x: 0; width: root.hw;
-        y: root.land ? root.height / 2 - 26px : 140px; height: 16px; alignment: center; spacing: 12px;
+        y: root.land ? root.height / 2 - 26px : 140px + root.shift; height: 16px; alignment: center; spacing: 12px;
         for c in root.entry.character-count: Rectangle { width: 12px; height: 12px; y: 2px; border-radius: 6px; background: root.ink; }
     }
     if root.kind == 1: Rectangle {
-        y: root.land ? (root.height - self.height) / 2 : 180px; width: 3 * 84px; height: 4 * 76px;
+        y: root.land ? (root.height - self.height) / 2 : 180px + root.shift; width: 3 * 84px; height: 4 * 76px;
         x: root.land ? root.hw + (root.hw - self.width) / 2 : (root.width - self.width) / 2;
+        // unlocking with a PIN of known length: no OK, it opens at the last digit
+        property <bool> no-ok: !root.set-mode && Sys.lock-len >= 4;
         for k[i] in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK"]: Rectangle {
+            visible: !(k == "OK" && parent.no-ok);
             x: mod(i, 3) * 84px + 6px; y: floor(i / 3) * 76px + 4px; width: 72px; height: 68px; border-radius: kk.pressed ? 22px : 34px;
             background: kk.pressed ? root.ink.with-alpha(0.25) : k == "OK" ? Theme.primary : root.ink.with-alpha(0.1);
             animate background, border-radius { duration: 140ms; }
@@ -221,13 +304,15 @@ export component LockAuth inherits Rectangle {
                         root.entry = root.entry + k;
                         // unlocking: no need to press OK once it is right
                         if (!root.set-mode && root.entry.character-count >= 4 && Sys.lock-check(root.entry)) { root.submit(root.entry); }
+                        // all the digits typed and not right: wrong, start again
+                        else if (!root.set-mode && Sys.lock-len >= 4 && root.entry.character-count >= Sys.lock-len) { root.wrong = true; root.entry = ""; }
                     }
                 }
             }
         }
     }
     if root.kind == 2: Rectangle {
-        y: root.land ? (root.height - self.height) / 2 : 190px; width: 3 * root.dot-gap; height: self.width;
+        y: root.land ? (root.height - self.height) / 2 : 190px + root.shift; width: 3 * root.dot-gap; height: self.width;
         x: root.land ? root.hw + (root.hw - self.width) / 2 : (root.width - self.width) / 2;
         for d in 9: Rectangle {
             property <bool> on: root.has(d);
@@ -266,7 +351,7 @@ export component LockAuth inherits Rectangle {
     }
     PillButton {
         x: (root.hw - self.width) / 2; y: root.land ? root.height / 2 + 20px : root.height - 110px; height: 48px;
-        label: "Cancel"; active: true;
+        label: @tr("Cancel"); active: true;
         clicked => { root.shown = false; }
     }
 }
@@ -365,7 +450,7 @@ export component LockScreen inherits Rectangle {
             border-radius: 18px; background: Style.wp-ink.with-alpha(0.14);
             Icon { x: 14px; d: Icons.moon-f; size: 16px; tint: Style.wp-ink; }
             dtx := Text {
-                x: 38px; text: "Detox on";
+                x: 38px; text: @tr("Detox on");
                 color: Style.wp-ink; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center;
             }
         }
@@ -382,7 +467,7 @@ export component LockScreen inherits Rectangle {
             VerticalLayout {
                 x: 74px; width: parent.width - 90px; alignment: center; spacing: 3px;
                 Text { text: pv-card.it.app + "  ·  " + pv-card.it.time; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
-                Text { text: Sys.lock-notifs ? pv-card.it.text : "Unlock to see it"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; wrap: word-wrap; overflow: elide; max-height: 40px; }
+                Text { text: Sys.lock-notifs ? pv-card.it.text : @tr("Unlock to see it"); color: Theme.on-surface; font-family: Theme.body; font-size: 15px; wrap: word-wrap; overflow: elide; max-height: 40px; }
             }
             TouchArea { clicked => { root.hint = true; } }
         }
@@ -416,7 +501,7 @@ export component LockScreen inherits Rectangle {
         }
         Text {
             x: root.rx; y: parent.height - 44px; width: root.rw;
-            text: root.hint ? "Unlock to open it" : "Swipe up to unlock";
+            text: root.hint ? @tr("Unlock to open it") : @tr("Swipe up to unlock");
             color: Style.wp-ink.with-alpha(0.85); font-family: Theme.body; font-size: 13px;
             horizontal-alignment: center;
         }
@@ -479,9 +564,9 @@ component HeroItem inherits Rectangle {
         : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : "No alarm")
         : root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) + " MB"
         : root.kind == "bat" ? (Sys.has-battery ? Sys.battery + "%" : "--")
-        : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].title : "No events")
-        : (Audio.active ? Audio.title : "Nothing playing");
-    property <string> sub: root.kind == "weather" ? Weather.desc : root.kind == "ram" ? "of " + (Sys.mem-total + Sys.swap-total) + " MB, Android " + Sys.mem-android
+        : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].title : @tr("No events"))
+        : (Audio.active ? Audio.title : @tr("Nothing playing"));
+    property <string> sub: root.kind == "weather" ? Weather.desc : root.kind == "ram" ? @tr("of ") + (Sys.mem-total + Sys.swap-total) + @tr(" MB, Android ") + Sys.mem-android
         : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].time : "") : root.kind == "music" ? (Audio.active ? Audio.sub : "") : "";
     property <float> frac: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) / max(1, Sys.mem-total + Sys.swap-total) : root.kind == "bat" ? Sys.battery / 100 : -1;
     height: root.ring + 4px;
@@ -615,21 +700,21 @@ component WidgetTile inherits Rectangle {
     property <string> glyph: root.kind == "ram" ? Icons.chip-f : root.kind == "bat" ? (Sys.charging ? Icons.bolt-f : Icons.battery-f)
         : root.kind == "disk" ? Icons.storage-f : root.kind == "weather" ? (Weather.glyph != "" ? Weather.glyph : Icons.sun-f)
         : root.kind == "music" ? Icons.music-f : root.kind == "calendar" ? Icons.calendar-f : root.kind == "alarm" ? Icons.alarm-f : Icons.edit-f;
-    property <string> label: root.kind == "ram" ? "Memory" : root.kind == "bat" ? (Sys.charging ? "Charging" : "Battery")
-        : root.kind == "disk" ? "Storage" : root.kind == "weather" ? (Weather.place != "" ? Weather.place : "Weather")
-        : root.kind == "music" ? (Audio.active ? (Audio.playing ? "Playing" : "Paused") : "Music")
-        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].day : "Calendar")
-        : root.kind == "alarm" ? "Alarm" : "Notes";
+    property <string> label: root.kind == "ram" ? @tr("Memory") : root.kind == "bat" ? (Sys.charging ? @tr("Charging") : @tr("Battery"))
+        : root.kind == "disk" ? @tr("Storage") : root.kind == "weather" ? (Weather.place != "" ? Weather.place : @tr("Weather"))
+        : root.kind == "music" ? (Audio.active ? (Audio.playing ? @tr("Playing") : @tr("Paused")) : @tr("Music"))
+        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].day : @tr("Calendar"))
+        : root.kind == "alarm" ? @tr("Alarm") : @tr("Notes");
     property <string> value: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) + " / " + (Sys.mem-total + Sys.swap-total) + " MB"
         : root.kind == "bat" ? (Sys.has-battery ? Sys.battery + "%" : "--")
         : root.kind == "disk" ? Sys.disk-used
         : root.kind == "weather" ? (Weather.temp != "" ? Weather.temp : "--")
-        : root.kind == "music" ? (Audio.active ? Audio.title : "Nothing playing")
-        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].title : "No events")
-        : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : "None set")
-        : (root.has-note ? (Notes.notes[0].title != "" ? Notes.notes[0].title : Notes.notes[0].body) : "No notes");
+        : root.kind == "music" ? (Audio.active ? Audio.title : @tr("Nothing playing"))
+        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].title : @tr("No events"))
+        : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : @tr("None set"))
+        : (root.has-note ? (Notes.notes[0].title != "" ? Notes.notes[0].title : Notes.notes[0].body) : @tr("No notes"));
     property <string> sub: root.kind == "weather" ? Weather.desc : root.kind == "music" ? (Audio.active ? Audio.sub : "")
-        : root.kind == "ram" ? "System " + max(0, Sys.mem-used - Sys.mem-android) + (Sys.mem-android > 0 ? ", Android " + Sys.mem-android : "") + ", swap " + Sys.swap-used
+        : root.kind == "ram" ? @tr("System ") + max(0, Sys.mem-used - Sys.mem-android) + (Sys.mem-android > 0 ? ", Android " + Sys.mem-android : "") + ", swap " + Sys.swap-used
         : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].time : "") : "";
     property <float> frac: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) / max(1, Sys.mem-total + Sys.swap-total) : root.kind == "bat" ? (Sys.has-battery ? Sys.battery / 100 : 0)
         : root.kind == "disk" ? Sys.disk-frac : -1;
@@ -766,7 +851,7 @@ export component HomeScreen inherits Rectangle {
     property <int> pcols: Style.grid-cols == 2 ? 2 : Style.grid-cols == 3 ? 3 : 4;
     // landscape: big icons (2 or 3 columns in portrait) stay big with one
     // column more; the normal grid takes what the width holds
-    property <int> cols: root.land ? (root.pcols == 2 ? (root.hero ? 3 : 4) : root.pcols == 3 ? (root.hero ? 4 : 5) : max(4, min(7, floor(root.gw / 96px)))) : root.pcols;
+    property <int> cols: root.land && Style.grid-land > 0 ? Style.grid-land : root.land ? (root.pcols == 2 ? (root.hero ? 3 : 4) : root.pcols == 3 ? (root.hero ? 4 : 5) : max(4, min(7, floor(root.gw / 96px)))) : root.pcols;
     property <int> per-page: root.rows * root.cols;
     // apps on the first page (below the widgets)
     property <int> first: (root.rows - root.wrows) * root.cols;
@@ -799,8 +884,36 @@ export component HomeScreen inherits Rectangle {
         let i = root.page == root.wp ? root.before + (row - root.wrows) * root.cols + col : root.start-of(root.page) + row * root.cols + col;
         return i < root.n ? i : -1;
     }
+    // where an icon sits on the strip of all the pages (the strip moves as
+    // one piece: one animation for a page turn, not one per icon)
+    pure function slot-ax(s: int) -> length {
+        return root.page-of(s) * root.gw + mod(root.local-of(s), root.cols) * root.col-w + (root.col-w - root.icon) / 2;
+    }
     pure function slot-x(s: int) -> length {
-        return (root.page-of(s) - root.page) * root.gw + mod(root.local-of(s), root.cols) * root.col-w + (root.col-w - root.icon) / 2;
+        return root.slot-ax(s) - root.page * root.gw;
+    }
+    // the pages follow the finger, then settle on a page
+    property <length> pan-dx: 0px;
+    property <bool> panning: false;
+    property <length> pan: -root.page * root.gw + root.pan-dx;
+    animate pan { duration: root.panning ? 0ms : 300ms; easing: Theme.decel; }
+    // over the widgets: the finger in window coordinates (the widget moves with the pages)
+    property <length> pan-ax0;
+    function pan-follow(ax: length, dx: length, dy: length) {
+        if (!root.panning && abs(dx) > 12px && abs(dx) > abs(dy) && root.pages > 1 && !Shell.edit-mode) { root.panning = true; }
+        if (root.panning) {
+            let d = ax - root.pan-ax0;
+            root.pan-dx = (d > 0 && root.page == 0) || (d < 0 && root.page >= root.pages - 1) ? d * 0.25 : d;
+        }
+    }
+    // the finger left: the page it was dragged towards, or back
+    function pan-finish() -> bool {
+        if (!root.panning) { return false; }
+        if (root.pan-dx < -50px) { root.page = min(root.pages - 1, root.page + 1); }
+        else if (root.pan-dx > 50px) { root.page = max(0, root.page - 1); }
+        root.panning = false;
+        root.pan-dx = 0px;
+        return true;
     }
     pure function slot-y(s: int) -> length {
         // icon and label centred in the row, whatever its height
@@ -844,10 +957,11 @@ export component HomeScreen inherits Rectangle {
         HorizontalLayout {
             // landscape: the same line as the date, after it
             x: root.land ? 24px + glance-date.width + 22px : 24px;
-            y: root.land ? glance-date.y + (glance-date.height - 22px) / 2 + 1px : 42px; height: 22px; spacing: 6px;
+            // under the date, however many lines it takes (a long date on a narrow screen wraps)
+            y: root.land ? glance-date.y + (glance-date.height - 22px) / 2 + 1px : max(42px, glance-date.y + glance-date.height + 4px); height: 22px; spacing: 6px;
             Icon { d: Clock.next-alarm != "" ? Icons.alarm-f : Icons.bolt-f; size: 18px; tint: Style.wp-ink; y: 2px; }
             Text {
-                text: Clock.next-alarm != "" ? "Alarm " + Clock.next-alarm : (!Sys.has-battery ? (Sys.charging ? "Charging" : "Battery level not available") : (Sys.charging ? "Charging · " + Sys.battery + "%" : Sys.battery + "% battery"));
+                text: Clock.next-alarm != "" ? @tr("Alarm ") + Clock.next-alarm : (!Sys.has-battery ? (Sys.charging ? @tr("Charging") : @tr("Battery level not available")) : (Sys.charging ? @tr("Charging · ") + Sys.battery + "%" : Sys.battery + @tr("% battery")));
                 color: Style.wp-ink; font-family: Theme.body; font-size: 15px; vertical-alignment: center;
             }
         }
@@ -882,20 +996,20 @@ export component HomeScreen inherits Rectangle {
             HorizontalLayout {
                 alignment: center; spacing: 6px;
                 Icon { d: Icons.plus; size: 20px; tint: Theme.on-secondary-container; y: (parent.height - self.height) / 2; }
-                Text { text: "Widget"; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                Text { text: @tr("Widget"); color: Theme.on-secondary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
             }
             wa := TouchArea { clicked => { Shell.widget-picker = true; } }
         }
         Rectangle {
             width: min(110px, (root.width - 58px) * 0.42); border-radius: 24px;
             background: dn.pressed ? Theme.primary.darker(0.1) : Theme.primary;
-            Text { text: "Done"; color: Theme.on-primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+            Text { text: @tr("Done"); color: Theme.on-primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
             dn := TouchArea { clicked => { Shell.edit-mode = false; } }
         }
     }
     Text {
         y: root.land ? 48px : 102px; width: root.width;
-        text: "Hold and drag to rearrange";
+        text: @tr("Hold and drag to rearrange");
         color: Style.wp-ink; font-family: Theme.body; font-size: 14px; horizontal-alignment: center;
         opacity: Shell.edit-mode && !root.hero ? 1 : 0;
         animate opacity { duration: Theme.fast; }
@@ -947,9 +1061,11 @@ export component HomeScreen inherits Rectangle {
         property <length> content-height: self.height;
         property <length> content-y: 0px;
 
+        track := Rectangle {
+        x: root.pan; width: parent.width; height: parent.height;
         for a[i] in Shell.apps: Rectangle {
             property <int> slot: root.slot-of(i);
-            x: root.slot-x(slot);
+            x: root.slot-ax(slot);
             y: root.slot-y(slot);
             width: root.icon; height: root.icon;
             animate x, y { duration: 380ms; easing: spring(0.3); }
@@ -994,6 +1110,7 @@ export component HomeScreen inherits Rectangle {
                 Icon { d: Icons.close; size: 14px; tint: Theme.on-error; }
                 TouchArea { clicked => { Shell.uninstall(a.id); } }
             }
+        }
         }
 
         grid-touch := TouchArea {
@@ -1047,12 +1164,23 @@ export component HomeScreen inherits Rectangle {
                     }
                     root.press-index = -1;
                     root.long-fired = false;
+                    root.panning = false;
+                    root.pan-dx = 0px;
                 }
             }
             moved => {
                 root.px = self.mouse-x; root.py = self.mouse-y;
                 if (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px) {
+                    if (!root.moved-far && root.drag-index < 0 && !root.long-fired
+                        && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y) && root.pages > 1) {
+                        root.panning = true;
+                    }
                     root.moved-far = true;
+                }
+                if (root.panning) {
+                    let dx = self.mouse-x - self.pressed-x;
+                    // past the first or the last page it gives a little, then stops
+                    root.pan-dx = (dx > 0 && root.page == 0) || (dx < 0 && root.page >= root.pages - 1) ? dx * 0.25 : dx;
                 }
                 if (root.drag-index >= 0) {
                     let t = root.index-at(max(0, min(self.width - 1px, self.mouse-x)), max(0, self.mouse-y));
@@ -1136,8 +1264,7 @@ export component HomeScreen inherits Rectangle {
         // The big widget, on the first page. Tap: the Clock (or Customize
         // in edit mode); hold: edit mode, with its remove and edit buttons
         if root.hero && root.hrows > 0: hero-box := Rectangle {
-            x: (root.wp - root.page) * root.gw; y: 6px + root.wrise; width: root.gw; height: root.hrows * root.row-step - 12px;
-            animate x { duration: 380ms; easing: spring(0.3); }
+            x: root.wp * root.gw + root.pan; y: 6px + root.wrise; width: root.gw; height: root.hrows * root.row-step - 12px;
             transform-rotation: Shell.edit-mode && !Shell.widget-picker && !Sys.hero-sheet ? sin((animation-tick() / 1ms) * 0.012rad) * 0.6deg : 0deg;
             transform-scale: root.wblock ? 1.04 : ht.pressed && !Shell.edit-mode ? 0.97 : 1;
             animate transform-scale { duration: 140ms; easing: Theme.ease; }
@@ -1147,12 +1274,13 @@ export component HomeScreen inherits Rectangle {
                 // a sideways swipe over the widget turns the page, like on the icons
                 property <bool> slid: false;
                 pointer-event(ev) => {
-                    if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; }
-                    if (ev.kind == PointerEventKind.up && !self.long && !root.wblock && root.swipe-page(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y)) { self.slid = true; }
+                    if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; root.pan-ax0 = self.absolute-position.x + self.mouse-x; }
+                    if ((ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) && root.pan-finish()) { self.slid = true; }
                     if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.wblock = false; root.wedge = 0; }
                 }
                 moved => {
                     if (abs(self.mouse-x - self.pressed-x) > 12px || abs(self.mouse-y - self.pressed-y) > 12px) { self.slid = true; }
+                    if (!self.long && !root.wblock) { root.pan-follow(self.absolute-position.x + self.mouse-x, self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); }
                     // edit mode: held and dragged to a side, the widgets go to that page
                     if (Shell.edit-mode && self.slid) { root.wblock = true; root.widget-edge(self.absolute-position.x + self.mouse-x); }
                 }
@@ -1182,8 +1310,7 @@ export component HomeScreen inherits Rectangle {
         // Widgets: same size each, two per row, under the big one; in edit
         // mode they wiggle, move with a long press and drag, close with the x
         if root.widget && root.srows > 0: wbox := Rectangle {
-            x: (root.wp - root.page) * root.gw; y: root.hrows * root.row-step + root.wrise; width: root.gw; height: root.srows * root.row-step;
-            animate x { duration: 380ms; easing: spring(0.3); }
+            x: root.wp * root.gw + root.pan; y: root.hrows * root.row-step + root.wrise; width: root.gw; height: root.srows * root.row-step;
             for w[i] in Shell.widgets: Rectangle {
                 visible: i < root.srows * 2;
                 property <int> slot: root.wslot(i);
@@ -1202,8 +1329,8 @@ export component HomeScreen inherits Rectangle {
                     property <bool> long: false;
                     property <bool> slid: false;
                     pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; }
-                        if (ev.kind == PointerEventKind.up && !self.long && root.wdrag < 0 && root.swipe-page(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y)) { self.slid = true; }
+                        if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; root.pan-ax0 = self.absolute-position.x + self.mouse-x; }
+                        if ((ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) && root.pan-finish()) { self.slid = true; }
                         if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                             root.wedge = 0;
                             if (root.wdrag >= 0 && root.wtarget >= 0 && root.wtarget != root.wdrag) { Shell.widget-move(root.wdrag, root.wtarget); }
@@ -1212,6 +1339,7 @@ export component HomeScreen inherits Rectangle {
                     }
                     moved => {
                         if (root.wdrag < 0 && (abs(self.mouse-x - self.pressed-x) > 12px || abs(self.mouse-y - self.pressed-y) > 12px)) { self.slid = true; }
+                        if (root.wdrag < 0 && !self.long) { root.pan-follow(self.absolute-position.x + self.mouse-x, self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); }
                         if (root.wdrag >= 0) {
                             root.widget-edge(self.absolute-position.x + self.mouse-x);
                             // screen coordinates: the widget itself moves under the finger
@@ -1389,14 +1517,14 @@ export component HomeScreen inherits Rectangle {
     // of every widget and a clear Add on each. Adding never removes another
     // widget: the big clock and the small ones live together
     property <[{id: string, name: string, desc: string}]> wkinds: [
-        { id: "weather", name: "Weather", desc: "Temperature and sky" },
-        { id: "music", name: "Now playing", desc: "Music and radio" },
-        { id: "calendar", name: "Next event", desc: "Your next appointment" },
-        { id: "alarm", name: "Alarm", desc: "The next alarm" },
-        { id: "notes", name: "Notes", desc: "Your latest note" },
-        { id: "bat", name: "Battery", desc: "Level and charging" },
-        { id: "ram", name: "Memory", desc: "RAM in use" },
-        { id: "disk", name: "Storage", desc: "Space used" },
+        { id: "weather", name: @tr("Weather"), desc: "Temperature and sky" },
+        { id: "music", name: @tr("Now playing"), desc: "Music and radio" },
+        { id: "calendar", name: @tr("Next event"), desc: "Your next appointment" },
+        { id: "alarm", name: @tr("Alarm"), desc: "The next alarm" },
+        { id: "notes", name: @tr("Notes"), desc: "Your latest note" },
+        { id: "bat", name: @tr("Battery"), desc: "Level and charging" },
+        { id: "ram", name: @tr("Memory"), desc: "RAM in use" },
+        { id: "disk", name: @tr("Storage"), desc: "Space used" },
     ];
     property <length> pk-cw: (root.width - 32px - 12px) / 2;
     property <bool> wfull: Shell.widgets.length >= 4;
@@ -1405,14 +1533,14 @@ export component HomeScreen inherits Rectangle {
         open: Shell.widget-picker;
         sheet-height: root.height * 0.88;
         closed => { Shell.widget-picker = false; }
-        Text { x: 24px; y: 26px; text: "Widgets"; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
+        Text { x: 24px; y: 26px; text: @tr("Widgets"); color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
         Text {
             x: 24px; y: 58px; width: parent.width - 48px;
-            text: root.wfull ? "Four at most: remove one first" : "Tap + to add, hold to move";
+            text: root.wfull ? @tr("Four at most: remove one first") : @tr("Tap + to add, hold to move");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide;
         }
         Flickable {
-            y: 86px; height: parent.height - 86px;
+            y: 86px; height: picker.panel-h - 86px;
             // room at the end for the navigation bar: the last row was cut
             content-height: 16px + 276px + ceil(root.wkinds.length / 2) * 168px + 140px;
             // the big clock first, at full width
@@ -1420,12 +1548,12 @@ export component HomeScreen inherits Rectangle {
                 x: 16px; y: 8px; width: parent.width - 32px; height: 264px; border-radius: 28px;
                 background: Theme.container;
                 HeroWidget { x: 12px; y: 12px; width: parent.width - 24px; height: 190px; }
-                Text { x: 20px; y: 212px; width: parent.width - hadd.width - 44px; overflow: elide; text: "Big clock"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 600; }
-                Text { x: 20px; y: 234px; width: parent.width - hadd.width - 44px; text: "Clock and three readings"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                Text { x: 20px; y: 212px; width: parent.width - hadd.width - 44px; overflow: elide; text: @tr("Big clock"); color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+                Text { x: 20px; y: 234px; width: parent.width - hadd.width - 44px; text: @tr("Clock and three readings"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
                 hadd := PillButton {
                     x: parent.width - self.width - 14px; y: 214px;
                     // narrow: the icon alone, the name keeps its room
-                    label: parent.width < 300px ? "" : Sys.w-hero ? "On home" : "Add"; icon: Sys.w-hero ? Icons.check : Icons.plus;
+                    label: parent.width < 300px ? "" : Sys.w-hero ? @tr("On home") : @tr("Add"); icon: Sys.w-hero ? Icons.check : Icons.plus;
                     solid: !Sys.w-hero; active: Sys.w-hero;
                     clicked => { if (!Sys.w-hero) { Sys.hero-set(true); Shell.widget-picker = false; } }
                 }
@@ -1437,7 +1565,7 @@ export component HomeScreen inherits Rectangle {
                 background: Theme.container;
                 WidgetTile { x: 8px; y: 8px; width: parent.width - 16px; height: 96px; kind: k.id; glass: 1; opacity: parent.added ? 0.5 : 1; }
                 Text { x: 12px; y: 110px; width: parent.width - 60px; text: k.name; color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
-                Text { x: 12px; y: 130px; width: parent.width - 60px; text: parent.added ? "On home" : k.desc; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide; }
+                Text { x: 12px; y: 130px; width: parent.width - 60px; text: parent.added ? @tr("On home") : k.desc; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide; }
                 // the add button: filled when it can be added
                 Rectangle {
                     x: parent.width - 46px; y: 112px; width: 36px; height: 36px; border-radius: 18px;
@@ -1454,21 +1582,21 @@ export component HomeScreen inherits Rectangle {
 
     // Customize the big clock: look, size, colour and what it shows
     property <[{id: string, name: string, icon: string}]> hkinds: [
-        { id: "weather", name: "Weather", icon: Icons.sun-f },
-        { id: "alarm", name: "Next alarm", icon: Icons.alarm-f },
-        { id: "ram", name: "Memory", icon: Icons.chip-f },
-        { id: "bat", name: "Battery", icon: Icons.battery-f },
-        { id: "calendar", name: "Next event", icon: Icons.calendar-f },
-        { id: "music", name: "Now playing", icon: Icons.music-f },
+        { id: "weather", name: @tr("Weather"), icon: Icons.sun-f },
+        { id: "alarm", name: @tr("Next alarm"), icon: Icons.alarm-f },
+        { id: "ram", name: @tr("Memory"), icon: Icons.chip-f },
+        { id: "bat", name: @tr("Battery"), icon: Icons.battery-f },
+        { id: "calendar", name: @tr("Next event"), icon: Icons.calendar-f },
+        { id: "music", name: @tr("Now playing"), icon: Icons.music-f },
     ];
-    BottomSheet {
+    herosheet := BottomSheet {
         width: root.width; height: root.height;
         open: Sys.hero-sheet;
         sheet-height: root.height * 0.9;
         closed => { Sys.hero-sheet = false; }
-        Text { x: 24px; y: 26px; text: "Customize big clock"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Text { x: 24px; y: 26px; text: @tr("Customize big clock"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
         Flickable {
-            y: 64px; height: parent.height - 64px;
+            y: 64px; height: herosheet.panel-h - 64px;
             // room under the buttons for the navigation bar and the gesture handle
             content-height: 524px + root.hkinds.length * 52px + 150px;
             // live preview on the wallpaper, so glass is seen as it will be
@@ -1477,16 +1605,16 @@ export component HomeScreen inherits Rectangle {
                 Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
                 HeroWidget { x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 20px; }
             }
-            Text { x: 24px; y: 230px; text: "Background"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
-            Text { x: 24px; y: 254px; text: "Glass"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
-            Text { x: parent.width - self.width - 24px; y: 254px; text: "Solid"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: 24px; y: 230px; text: @tr("Background"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 254px; text: @tr("Glass"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: parent.width - self.width - 24px; y: 254px; text: @tr("Solid"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
             Slider {
                 x: 20px; y: 270px; width: parent.width - 40px; track: 20px;
                 value: Sys.hero-alpha;
                 changed(v) => { Sys.hero-alpha = v; }
                 released(v) => { Sys.pref("hero_alpha", round(v * 100)); }
             }
-            Text { x: 24px; y: 330px; text: "Colour"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 330px; text: @tr("Colour"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             HorizontalLayout {
                 x: 20px; y: 354px; height: 48px; spacing: 14px; alignment: start;
                 for c[i] in [Theme.primary-container, Theme.secondary-container, Theme.tertiary-container, Theme.surface]: Rectangle {
@@ -1498,14 +1626,14 @@ export component HomeScreen inherits Rectangle {
                     TouchArea { clicked => { Shell.haptic(); Sys.pref("hero_tone", i); } }
                 }
             }
-            Text { x: 24px; y: 418px; text: "Clock size"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 418px; text: @tr("Clock size"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             Segmented {
                 x: 16px; y: 442px; width: parent.width - 32px;
                 items: ["Small", "Medium", "Large"];
                 selected: Sys.hero-size;
                 picked(i) => { Sys.pref("hero_size", i); }
             }
-            Text { x: 24px; y: 502px; text: "Shows (up to three)"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 502px; text: @tr("Shows (up to three)"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             for k[i] in root.hkinds: Rectangle {
                 property <bool> on: k.id == Sys.hero-items[0] || k.id == Sys.hero-items[1] || k.id == Sys.hero-items[2];
                 x: 12px; y: 524px + i * 52px; width: parent.width - 24px; height: 50px; border-radius: 18px;
@@ -1525,8 +1653,8 @@ export component HomeScreen inherits Rectangle {
             }
             HorizontalLayout {
                 y: 524px + root.hkinds.length * 52px + 14px; height: 40px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
-                PillButton { label: "Remove"; icon: Icons.close; clicked => { Sys.hero-sheet = false; Sys.hero-set(false); } }
-                PillButton { label: "Done"; solid: true; clicked => { Sys.hero-sheet = false; } }
+                PillButton { label: @tr("Remove"); icon: Icons.close; clicked => { Sys.hero-sheet = false; Sys.hero-set(false); } }
+                PillButton { label: @tr("Done"); solid: true; clicked => { Sys.hero-sheet = false; } }
             }
         }
     }
@@ -1538,25 +1666,25 @@ export component HomeScreen inherits Rectangle {
         : root.wedit == "weather" ? "Weather" : root.wedit == "music" ? "Music" : root.wedit == "calendar" ? "Calendar"
         : root.wedit == "alarm" ? "Alarm" : "Notes";
     property <[{key: string, name: string, icon: string}]> wshow:
-        root.wedit == "weather" ? [{ key: "w_sub_weather", name: "Show the description", icon: Icons.sun-f }]
-        : root.wedit == "calendar" ? [{ key: "w_sub_calendar", name: "Show the time of the event", icon: Icons.calendar-f }]
-        : root.wedit == "music" ? [{ key: "w_sub_music", name: "Show the artist", icon: Icons.music-f }]
-        : root.wedit == "ram" ? [{ key: "w_sub_ram", name: "Show system, Android and swap", icon: Icons.chip-f }, { key: "w_bar_ram", name: "Show the bar", icon: Icons.chip-f }]
-        : root.wedit == "bat" ? [{ key: "w_bar_bat", name: "Show the bar", icon: Icons.battery-f }]
-        : root.wedit == "disk" ? [{ key: "w_bar_disk", name: "Show the bar", icon: Icons.storage-f }]
+        root.wedit == "weather" ? [{ key: "w_sub_weather", name: @tr("Show the description"), icon: Icons.sun-f }]
+        : root.wedit == "calendar" ? [{ key: "w_sub_calendar", name: @tr("Show the time of the event"), icon: Icons.calendar-f }]
+        : root.wedit == "music" ? [{ key: "w_sub_music", name: @tr("Show the artist"), icon: Icons.music-f }]
+        : root.wedit == "ram" ? [{ key: "w_sub_ram", name: @tr("Show system, Android and swap"), icon: Icons.chip-f }, { key: "w_bar_ram", name: @tr("Show the bar"), icon: Icons.chip-f }]
+        : root.wedit == "bat" ? [{ key: "w_bar_bat", name: @tr("Show the bar"), icon: Icons.battery-f }]
+        : root.wedit == "disk" ? [{ key: "w_bar_disk", name: @tr("Show the bar"), icon: Icons.storage-f }]
         : [];
     pure function wshow-on(k: string) -> bool {
         return k == "w_sub_weather" ? Sys.w-sub-weather : k == "w_sub_calendar" ? Sys.w-sub-calendar : k == "w_sub_music" ? Sys.w-sub-music
             : k == "w_sub_ram" ? Sys.w-sub-ram : k == "w_bar_ram" ? Sys.w-bar-ram : k == "w_bar_bat" ? Sys.w-bar-bat : Sys.w-bar-disk;
     }
-    BottomSheet {
+    wstylesheet := BottomSheet {
         width: root.width; height: root.height;
         open: Sys.w-style-sheet;
         sheet-height: root.height * 0.9;
         closed => { Sys.w-style-sheet = false; }
-        Text { x: 24px; y: 26px; text: "Customize " + root.wedit-name; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Text { x: 24px; y: 26px; text: @tr("Customize ") + root.wedit-name; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
         Flickable {
-            y: 64px; height: parent.height - 64px;
+            y: 64px; height: wstylesheet.panel-h - 64px;
             // room under the buttons for the navigation bar and the gesture handle
             content-height: 500px + root.wshow.length * 56px + 150px;
             // live preview on the wallpaper
@@ -1565,16 +1693,16 @@ export component HomeScreen inherits Rectangle {
                 Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
                 WidgetTile { x: (parent.width - self.width) / 2; y: 16px; width: (parent.width - 36px) / 2; height: 96px; kind: root.wedit; }
             }
-            Text { x: 24px; y: 148px; text: "Background"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
-            Text { x: 24px; y: 172px; text: "Glass"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
-            Text { x: parent.width - self.width - 24px; y: 172px; text: "Solid"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: 24px; y: 148px; text: @tr("Background"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 172px; text: @tr("Glass"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: parent.width - self.width - 24px; y: 172px; text: @tr("Solid"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
             Slider {
                 x: 20px; y: 188px; width: parent.width - 40px; track: 20px;
                 value: Sys.w-alpha;
                 changed(v) => { Sys.w-alpha = v; }
                 released(v) => { Sys.pref("w_alpha", round(v * 100)); }
             }
-            Text { x: 24px; y: 248px; text: "Colour"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 248px; text: @tr("Colour"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             HorizontalLayout {
                 x: 20px; y: 272px; height: 48px; spacing: 14px; alignment: start;
                 for c[i] in [Theme.primary-container, Theme.secondary-container, Theme.tertiary-container, Theme.surface]: Rectangle {
@@ -1585,14 +1713,14 @@ export component HomeScreen inherits Rectangle {
                     TouchArea { clicked => { Shell.haptic(); Sys.pref("w_tone", i); } }
                 }
             }
-            Text { x: 24px; y: 336px; text: "Text size"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 336px; text: @tr("Text size"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             Segmented {
                 x: 16px; y: 360px; width: parent.width - 32px;
                 items: ["Small", "Medium", "Large"];
                 selected: Sys.w-text;
                 picked(i) => { Sys.pref("w_text", i); }
             }
-            if root.wshow.length > 0: Text { x: 24px; y: 420px; text: "Shows"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            if root.wshow.length > 0: Text { x: 24px; y: 420px; text: @tr("Shows"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
             for k[i] in root.wshow: Rectangle {
                 property <bool> on: root.wshow-on(k.key);
                 x: 12px; y: 446px + i * 56px; width: parent.width - 24px; height: 54px; border-radius: 18px;
@@ -1610,7 +1738,7 @@ export component HomeScreen inherits Rectangle {
             }
             HorizontalLayout {
                 y: (root.wshow.length > 0 ? 446px + root.wshow.length * 56px : 420px) + 14px; height: 40px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
-                PillButton { label: "Done"; solid: true; clicked => { Sys.w-style-sheet = false; } }
+                PillButton { label: @tr("Done"); solid: true; clicked => { Sys.w-style-sheet = false; } }
             }
         }
     }
@@ -1643,31 +1771,31 @@ export component HomeScreen inherits Rectangle {
                 }
                 // a folder: edit the home, or delete it (its apps stay, on the home)
                 if root.menu-app.folder: MenuRow {
-                    icon: Icons.edit; label: "Edit home screen";
+                    icon: Icons.edit; label: @tr("Edit home screen");
                     clicked => { root.close-menu(); Shell.edit-mode = true; }
                 }
                 if root.menu-app.folder: MenuRow {
-                    icon: Icons.trash; label: "Delete folder"; danger: true;
+                    icon: Icons.trash; label: @tr("Delete folder"); danger: true;
                     clicked => { Shell.folder-delete(root.menu-app.id); root.close-menu(); }
                 }
                 if !root.menu-dock && !root.menu-app.folder: MenuRow {
-                    icon: Icons.pin; label: Shell.dock-full ? "Dock is full" : "Add to dock"; enabled: !Shell.dock-full;
+                    icon: Icons.pin; label: Shell.dock-full ? @tr("Dock is full") : @tr("Add to dock"); enabled: !Shell.dock-full;
                     clicked => { Shell.pin(root.menu-app.id); root.close-menu(); }
                 }
                 if root.menu-dock: MenuRow {
-                    icon: Icons.pin; label: "Remove from dock";
+                    icon: Icons.pin; label: @tr("Remove from dock");
                     clicked => { Shell.unpin(root.menu-app.id); root.close-menu(); }
                 }
                 if !root.menu-dock && !root.menu-app.folder: MenuRow {
-                    icon: Icons.edit; label: "Edit home screen";
+                    icon: Icons.edit; label: @tr("Edit home screen");
                     clicked => { root.close-menu(); Shell.edit-mode = true; }
                 }
                 if !root.menu-app.folder: MenuRow {
-                    icon: Icons.info; label: "App info";
+                    icon: Icons.info; label: @tr("App info");
                     clicked => { root.close-menu(); Shell.app-info(root.menu-app.id); }
                 }
                 if root.menu-app.removable && !root.menu-app.folder: MenuRow {
-                    icon: Icons.trash; label: "Uninstall"; danger: true;
+                    icon: Icons.trash; label: @tr("Uninstall"); danger: true;
                     clicked => { root.close-menu(); root.ask-app = root.menu-app; root.asking = true; }
                 }
             }
@@ -1678,7 +1806,7 @@ export component HomeScreen inherits Rectangle {
     property <AppEntry> ask-app;
     Rectangle {
         z: 32;
-        background: #000000.with-alpha(root.asking ? 0.55 : 0);
+        background: #000000.with-alpha(root.asking ? 0.45 : 0);
         animate background { duration: 200ms; }
         visible: root.asking || self.background.alpha > 0.01;
         TouchArea { clicked => { root.asking = false; } }
@@ -1687,25 +1815,25 @@ export component HomeScreen inherits Rectangle {
         z: 33;
         x: 24px; width: root.width - 48px; height: 290px;
         y: (root.height - self.height) / 2;
-        border-radius: 32px; background: Theme.container-high;
+        border-radius: 28px; background: Theme.container-high;
         opacity: root.asking ? 1 : 0; visible: self.opacity > 0.01;
         transform-scale: root.asking ? 1 : 0.9;
         animate opacity { duration: 160ms; }
         animate transform-scale { duration: 380ms; easing: spring(0.35); }
         TouchArea { }
         AppIcon { x: (parent.width - 56px) / 2; y: 22px; app: root.ask-app; size: 56px; interactive: false; }
-        Text { x: 20px; y: 90px; width: parent.width - 40px; text: "Uninstall " + root.ask-app.name + "?"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; horizontal-alignment: center; overflow: elide; }
-        Text { x: 24px; y: 122px; width: parent.width - 48px; text: "The app and all its data are removed from the phone. You can install it again from the Store."; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+        Text { x: 20px; y: 90px; width: parent.width - 40px; text: @tr("Uninstall ") + root.ask-app.name + "?"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; horizontal-alignment: center; overflow: elide; }
+        Text { x: 24px; y: 122px; width: parent.width - 48px; text: @tr("The app and all its data are removed from the ") + Sys.dev + @tr(". You can install it again from the Store."); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
         HorizontalLayout {
             x: 20px; y: parent.height - 68px; width: parent.width - 40px; height: 48px; spacing: 12px;
             Rectangle {
                 border-radius: 24px; background: cn.pressed ? Theme.state-pressed : Theme.container-highest;
-                Text { text: "Cancel"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                Text { text: @tr("Cancel"); color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; }
                 cn := TouchArea { clicked => { root.asking = false; } }
             }
             Rectangle {
                 border-radius: 24px; background: un.pressed ? Theme.error.darker(0.15) : Theme.error;
-                Text { text: "Uninstall"; color: Theme.on-error; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                Text { text: @tr("Uninstall"); color: Theme.on-error; font-family: Theme.body; font-size: 15px; font-weight: 600; }
                 un := TouchArea { clicked => { root.asking = false; Shell.uninstall(root.ask-app.id); } }
             }
         }
@@ -1720,8 +1848,8 @@ export component HomeScreen inherits Rectangle {
     // as plain leaves (no layer for the whole screen), the card grows
     property <float> ft: root.fopen ? 1 : 0;
     // Pixel-like: the card grows out of the folder icon and folds back into
-    // it. Opening decelerates (380 ms), closing eases in and out (320 ms)
-    animate ft { duration: root.fopen ? 380ms : 320ms; easing: root.fopen ? Theme.decel : cubic-bezier(0.3, 0.0, 0.0, 1.0); }
+    // it. Opening decelerates (320 ms), closing eases in and out (240 ms)
+    animate ft { duration: root.fopen ? 320ms : 240ms; easing: root.fopen ? Theme.decel : cubic-bezier(0.3, 0.0, 0.0, 1.0); }
     // centre of the folder icon that was tapped (the middle of the screen
     // when opened another way)
     property <length> fox: root.width / 2;
@@ -1772,10 +1900,11 @@ export component HomeScreen inherits Rectangle {
                 x: 8px + mod(i, fov.cols) * self.cw + (self.cw - root.icon) / 2 + (self.held ? root.fdx : 0px);
                 y: 84px + floor(i / fov.cols) * 96px + (self.held ? root.fdy : 0px);
                 width: root.icon; height: root.icon;
-                // each icon comes in a few ms after the one before
-                property <float> k: max(0, min(1, (root.ft - 0.45 - i * 0.03) / 0.5));
-                opacity: self.k;
-                transform-scale: self.held ? 1.12 : 0.7 + 0.3 * self.k;
+                // The icons grow with the card, as the small ones in the folder
+                // icon they came from. No fade of their own: an opacity on each
+                // one (icon, badge and name) was a layer per app per frame, and
+                // a folder of Android apps opened in jerks on the Adreno 305
+                transform-scale: self.held ? 1.12 : 1;
                 AppIcon { app: a; size: root.icon; interactive: false; pressed: fa.pressed && !fa.long; }
                 Dot { x: root.icon - 16px; y: -2px; count: a.badge; }
                 Text {
@@ -1839,49 +1968,41 @@ export component HomeScreen inherits Rectangle {
         Text {
             y: fcard.y + fcard.height + 14px; width: root.width;
             opacity: root.fin;
-            text: root.fout ? "Let go to put it on the home" : "Hold an app and drag it out";
+            text: root.fout ? @tr("Let go to put it on the home") : @tr("Hold an app and drag it out");
             color: #ffffffcc; font-family: Theme.body; font-size: 13px; horizontal-alignment: center;
         }
     }
 }
 
 // ---------- Impostazioni rapide stile Android 16/17 ----------
-component BigTile inherits Rectangle {
+// A quick settings tile that grows from a round key (wide 0) to a tile with
+// its name and state (wide 1), so the panel can open under the finger
+component QsTile inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     in property <bool> on;
+    in property <float> wide: 0;
     callback clicked();
-    height: 68px;
-    border-radius: ta.pressed ? 18px : self.height / 2;
-    background: root.on ? Theme.primary : Theme.container-high;
-    animate background { duration: 240ms; }
-    animate border-radius { duration: 360ms; easing: spring(0.3); }
-    Rectangle {
-        x: 8px; width: 44px; height: 44px; border-radius: 22px;
-        background: root.on ? Theme.on-primary.with-alpha(0.12) : Theme.container-highest;
-        Icon { d: root.glyph; tint: root.on ? Theme.on-primary : Theme.on-surface-variant; size: 24px; }
-    }
-    VerticalLayout {
-        x: 60px; width: parent.width - 66px; alignment: center; spacing: 1px;
-        Text { text: root.label; color: root.on ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
-        Text { text: root.on ? "On" : "Off"; color: root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
-    }
-    ta := TouchArea { clicked => { root.clicked(); } }
-}
-
-component SmallTile inherits Rectangle {
-    in property <string> glyph;
-    in property <string> label;
-    in property <bool> on;
-    callback clicked();
-    height: 68px;
-    border-radius: ta.pressed ? 18px : (root.on ? 20px : self.height / 2);
+    border-radius: ta.pressed ? 18px : (root.on && root.wide < 0.5 ? 20px : self.height / 2);
     background: root.on ? Theme.primary : Theme.container-high;
     animate background { duration: 240ms; }
     animate border-radius { duration: 360ms; easing: spring(0.3); }
     accessible-role: button;
     accessible-label: root.label;
-    Icon { d: root.glyph; tint: root.on ? Theme.on-primary : Theme.on-surface-variant; size: 24px; }
+    property <length> ic: min(44px, root.height - 12px);
+    Rectangle {
+        x: (root.width - root.ic) / 2 + (8px - (root.width - root.ic) / 2) * root.wide;
+        y: (root.height - root.ic) / 2;
+        width: root.ic; height: root.ic; border-radius: root.ic / 2;
+        background: (root.on ? Theme.on-primary.with-alpha(0.12) : Theme.container-highest).with-alpha(root.wide);
+        Icon { d: root.glyph; tint: root.on ? Theme.on-primary : Theme.on-surface-variant; size: 24px; }
+    }
+    if root.wide > 0.05: VerticalLayout {
+        x: root.ic + 16px; width: max(0px, parent.width - root.ic - 22px); alignment: center; spacing: 1px;
+        opacity: max(0, (root.wide - 0.4) / 0.6);
+        Text { text: root.label; color: root.on ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
+        Text { text: root.on ? @tr("On") : @tr("Off"); color: root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+    }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -1901,18 +2022,18 @@ component QsEditor inherits Rectangle {
         round((mod(root.drag, 4) * (root.cw + root.gap) + root.ddx) / (root.cw + root.gap))
         + 4 * round((floor(root.drag / 4) * root.ch + root.ddy) / root.ch)));
     TouchArea { }
-    Text { x: 20px; y: 30px; text: "Edit tiles"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
+    Text { x: 20px; y: 30px; text: @tr("Edit tiles"); color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
     PillButton {
-        x: root.width - 196px; y: 28px; height: 40px; pad: 16px; label: "Reset"; active: true;
+        x: root.width - 196px; y: 28px; height: 40px; pad: 16px; label: @tr("Reset"); active: true;
         clicked => { Sys.qs-reset(); }
     }
     PillButton {
-        x: root.width - 98px; y: 28px; height: 40px; pad: 18px; label: "Done"; solid: true;
+        x: root.width - 98px; y: 28px; height: 40px; pad: 18px; label: @tr("Done"); solid: true;
         clicked => { Sys.qs-edit = false; }
     }
     Text {
         x: 20px; y: 78px; width: root.width - 40px;
-        text: "Hold and drag to move · tap − to remove";
+        text: @tr("Hold and drag to move · tap − to remove");
         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
     }
     for t[i] in Sys.toggles: cell := Rectangle {
@@ -1962,10 +2083,10 @@ component QsEditor inherits Rectangle {
     }
     property <length> add-y: root.top + ceil(root.n / 4) * root.ch + 16px;
     if Sys.toggles-hidden.length > 0: Text {
-        x: 20px; y: root.add-y; text: "Add tiles"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+        x: 20px; y: root.add-y; text: @tr("Add tiles"); color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
     }
     if Sys.toggles-hidden.length == 0: Text {
-        x: 20px; y: root.add-y; width: root.width - 40px; text: "Every tile is in use"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+        x: 20px; y: root.add-y; width: root.width - 40px; text: @tr("Every tile is in use"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
     }
     for t[i] in Sys.toggles-hidden: Rectangle {
         x: root.pad + mod(i, 4) * (root.cw + root.gap);
@@ -2004,7 +2125,7 @@ export component ControlsPanel inherits Rectangle {
     property <length> ty: root.short ? 78px : 90px;
     out property <length> lift: 0px;
     property <bool> open: Shell.controls-open;
-    changed open => { if (!self.open) { Sys.qs-edit = false; } }
+    changed open => { if (!self.open) { Sys.qs-edit = false; root.e = 0; root.e0 = 0; } }
     TouchArea {
         moved => {
             if (Theme.lite) {
@@ -2045,29 +2166,86 @@ export component ControlsPanel inherits Rectangle {
         clicked => { Shell.controls-open = false; Settings.open-page(""); Shell.open-app("settings", root.width - 54px, 30px, 44px); }
     }
 
-    // Riquadri grandi (prime 4) e piccoli
-    for t[i] in Sys.toggles: Rectangle {
-        property <bool> big: i < root.nbig;
-        property <int> j: i - root.nbig;
-        x: self.big ? root.pad + mod(i, 2) * (root.big-w + root.gap) : root.pad + mod(self.j, 4) * (root.small-w + root.gap);
-        y: self.big ? root.ty + floor(i / 2) * (root.th + root.gap) : root.ty + ceil(root.nbig / 2) * (root.th + root.gap) + floor(self.j / 4) * (root.th + root.gap);
-        width: self.big ? root.big-w : root.small-w;
-        height: root.th;
-        if big: BigTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; clicked => { Sys.toggle(t.id); } }
-        if !big: SmallTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; clicked => { Sys.toggle(t.id); } }
-    }
+    // Quick settings, like Android: the first pull shows one row of four
+    // tiles over the notifications; pulling again on the tiles opens them
+    // all (and the brightness), following the finger. e: 0 compact, 1 open
+    property <float> e: 0;
+    property <bool> qs-drag: false;
+    animate e { duration: root.qs-drag || Theme.lite ? 0ms : 380ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+    property <float> ee: root.land ? 1 : root.e;
+    property <float> e0: root.e;
+    property <length> full-h: (ceil(root.nbig / 2) + ceil((Sys.toggles.length - root.nbig) / 4)) * (root.th + root.gap);
+    property <length> sl-y: root.ty + root.full-h + 4px;
+    // where the notifications start: under one row, or under everything
+    property <length> small-bottom: root.ty + root.th + 22px;
+    property <length> big-bottom: root.sl-y + 70px;
+    property <length> list-y: root.small-bottom + (root.big-bottom - root.small-bottom) * root.ee;
 
-    property <length> sl-y: root.ty + (ceil(root.nbig / 2) + ceil((Sys.toggles.length - root.nbig) / 4)) * (root.th + root.gap) + 4px;
-    Slider {
-        x: root.pad; y: root.sl-y; width: root.cw - 2 * root.pad; track: root.short ? 40px : 52px;
-        icon: Icons.brightness; value <=> Sys.brightness;
-        changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); }
+    qs := SwipeGestureHandler {
+        x: 0; y: 0; width: root.cw; height: root.land ? root.height - 30px : root.list-y;
+        handle-swipe-down: !root.land;
+        handle-swipe-up: true;
+        moved => {
+            root.qs-drag = true;
+            if (root.land || (root.e0 == 0 && self.current-position.y < self.pressed-position.y)) {
+                root.lift = max(0px, self.pressed-position.y - self.current-position.y);
+            } else {
+                root.e = max(0, min(1, root.e0 + (self.current-position.y - self.pressed-position.y) / max(1px, root.big-bottom - root.small-bottom)));
+            }
+        }
+        swiped => {
+            root.qs-drag = false;
+            if (root.lift > 90px) { Shell.controls-open = false; }
+            root.lift = 0px;
+            root.e = root.e0 == 0 ? (root.e > 0.25 ? 1 : 0) : (root.e < 0.75 ? 0 : 1);
+            root.e0 = root.e;
+        }
+        cancelled => {
+            root.qs-drag = false; root.lift = 0px;
+            root.e = root.e0;
+        }
+
+        for t[i] in Sys.toggles: Rectangle {
+            property <bool> big: i < root.nbig;
+            property <int> j: i - root.nbig;
+            // place with everything open
+            property <length> fx: self.big ? root.pad + mod(i, 2) * (root.big-w + root.gap) : root.pad + mod(self.j, 4) * (root.small-w + root.gap);
+            property <length> fy: self.big ? root.ty + floor(i / 2) * (root.th + root.gap) : root.ty + ceil(root.nbig / 2) * (root.th + root.gap) + floor(self.j / 4) * (root.th + root.gap);
+            property <length> fw: self.big ? root.big-w : root.small-w;
+            // place in the single row (the first four; the others wait under it)
+            property <length> cx: root.pad + mod(i, 4) * (root.small-w + root.gap);
+            property <length> cy: i < 4 ? root.ty : root.ty + root.th * 0.6;
+            x: self.cx + (self.fx - self.cx) * root.ee;
+            y: self.cy + (self.fy - self.cy) * root.ee;
+            width: root.small-w + (self.fw - root.small-w) * root.ee;
+            height: root.th;
+            opacity: i < 4 ? 1 : max(0, min(1, (root.ee - 0.35) / 0.65));
+            visible: self.opacity > 0.01;
+            QsTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; wide: parent.big ? root.ee : 0; clicked => { Sys.toggle(t.id); } }
+        }
+
+        Slider {
+            x: root.pad; y: root.sl-y - (1 - root.ee) * 40px; width: root.cw - 2 * root.pad; track: root.short ? 40px : 52px;
+            opacity: max(0, min(1, (root.ee - 0.5) / 0.5));
+            visible: self.opacity > 0.01;
+            icon: Icons.brightness; value <=> Sys.brightness;
+            changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); }
+        }
+        // the handle under the tiles: pull it (or the tiles) to open them all
+        if !root.land: Rectangle {
+            x: (root.cw - 48px) / 2; y: root.list-y - 16px; width: 48px; height: 4px; border-radius: 2px;
+            background: Theme.on-surface-variant.with-alpha(0.45);
+        }
+        if !root.land: TouchArea {
+            x: (root.cw - 120px) / 2; y: root.list-y - 32px; width: 120px; height: 32px;
+            clicked => { root.e = root.e0 > 0.5 ? 0 : 1; root.e0 = root.e; }
+        }
     }
 
     if root.land: Rectangle { x: root.cw - 1px; y: 32px; width: 1px; height: parent.height - 64px; background: Theme.outline-variant.with-alpha(0.5); }
     // Notifiche
     Flickable {
-        x: root.land ? root.cw + 8px : 12px; y: root.land ? 30px : root.sl-y + 72px;
+        x: root.land ? root.cw + 8px : 12px; y: root.land ? 30px : root.list-y;
         width: root.land ? parent.width - root.cw - 20px : parent.width - 24px; height: parent.height - self.y - 36px;
         content-height: col.preferred-height;
         col := VerticalLayout {
@@ -2077,10 +2255,10 @@ export component ControlsPanel inherits Rectangle {
             HorizontalLayout {
                 height: 40px;
                 padding-left: 8px;
-                Text { text: Sys.notifications.length == 0 ? "No notifications" : "Notifications"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                Text { text: Sys.notifications.length == 0 ? @tr("No notifications") : @tr("Notifications"); color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
                 Rectangle { }
                 if Sys.notifications.length > 0: PillButton {
-                    y: 4px; height: 32px; pad: 14px; label: "Clear all"; active: true;
+                    y: 4px; height: 32px; pad: 14px; label: @tr("Clear all"); active: true;
                     clicked => { Shell.clear-notifications(); }
                 }
             }
@@ -2090,7 +2268,7 @@ export component ControlsPanel inherits Rectangle {
                 Icon { x: 18px; d: Icons.hourglass-f; size: 24px; tint: Theme.on-primary-container; }
                 VerticalLayout {
                     x: 56px; alignment: center; spacing: 0px;
-                    Text { text: Clock.timer-state == 2 ? "Timer paused" : "Timer"; color: Theme.on-primary-container; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+                    Text { text: Clock.timer-state == 2 ? @tr("Timer paused") : @tr("Timer"); color: Theme.on-primary-container; font-family: Theme.body; font-size: 13px; font-weight: 600; }
                     Text { text: Clock.timer-label; color: Theme.on-primary-container; font-family: Theme.display; font-size: 26px; font-weight: 500; }
                 }
                 RoundButton {
@@ -2103,12 +2281,12 @@ export component ControlsPanel inherits Rectangle {
             if Clock.sw-running: Rectangle {
                 height: 64px; border-radius: 24px; background: Theme.container-high;
                 Icon { x: 18px; d: Icons.timer-f; size: 24px; tint: Theme.primary; }
-                Text { x: 56px; height: parent.height; vertical-alignment: center; text: "Stopwatch  " + Clock.sw-label; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; }
+                Text { x: 56px; height: parent.height; vertical-alignment: center; text: @tr("Stopwatch  ") + Clock.sw-label; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; }
             }
             if Clock.next-alarm != "": Rectangle {
                 height: 56px; border-radius: 24px; background: Theme.container-high;
                 Icon { x: 18px; d: Icons.alarm-f; size: 22px; tint: Theme.primary; }
-                Text { x: 56px; height: parent.height; vertical-alignment: center; text: "Next alarm  " + Clock.next-alarm; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; }
+                Text { x: 56px; height: parent.height; vertical-alignment: center; text: @tr("Next alarm  ") + Clock.next-alarm; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; }
                 TouchArea { clicked => { Shell.controls-open = false; Clock.tab = 0; Shell.open-app("clock", 40px, 300px, 56px); } }
             }
             if Audio.active: MediaCard {
@@ -2120,6 +2298,8 @@ export component ControlsPanel inherits Rectangle {
                 first: i == 0; last: i == Sys.notifications.length - 1;
                 open => { Shell.controls-open = false; Shell.open-notification(n.id); }
                 dismiss => { Shell.dismiss-notification(n.id); }
+                ask-reply => { Shell.quick-reply = n; Shell.quick-reply-open = true; }
+                play => { Shell.notif-play(n.id); }
             }
             // the system update card: only when there is something to do
             if Sys.update-available || Sys.update-ready || Sys.update-progress >= 0: Rectangle { height: 10px; }
@@ -2129,7 +2309,7 @@ export component ControlsPanel inherits Rectangle {
                 VerticalLayout {
                     x: 50px; width: parent.width - 160px;
                     alignment: center; spacing: 1px;
-                    Text { text: "Cheip OS " + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+                    Text { text: @tr("Cheip OS ") + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; }
                     // the notes have one line per change: the card shows the
                     // first one, Settings > System update shows them all
                     Rectangle {
@@ -2139,7 +2319,7 @@ export component ControlsPanel inherits Rectangle {
                 }
                 if Sys.update-progress < 0: PillButton {
                     x: parent.width - self.width - 12px; y: 16px; height: 32px; pad: 14px;
-                    label: Sys.update-ready ? "Restart" : Sys.update-available ? "Install" : "Check";
+                    label: Sys.update-ready ? @tr("Restart") : Sys.update-available ? @tr("Install") : @tr("Check");
                     solid: Sys.update-available || Sys.update-ready; active: !(Sys.update-available || Sys.update-ready);
                     clicked => {
                         if (Sys.update-ready) { Sys.reboot-now(); }
@@ -2248,7 +2428,7 @@ component RecentCard inherits Rectangle {
                 border-radius: 11px; background: root.item.mem == -2 ? #d93025 : Theme.surface.with-alpha(0.88);
                 border-width: root.item.mem == -2 ? 0 : 1px; border-color: Theme.outline-variant.with-alpha(0.5);
                 memtxt := Text {
-                    text: root.item.mem > 0 ? root.item.mem + " MB" : root.item.mem == 0 ? "..." : root.item.mem == -2 ? "Killed" : "Built in";
+                    text: root.item.mem > 0 ? root.item.mem + @tr(" MB") : root.item.mem == 0 ? "..." : root.item.mem == -2 ? @tr("Killed") : @tr("Built in");
                     color: root.item.mem == -2 ? #ffffff : Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; font-weight: 600;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
@@ -2444,7 +2624,7 @@ export component SwitcherScreen inherits Rectangle {
 
     if root.n == 0: Text {
         y: root.height * 0.42; width: root.width;
-        text: "No recent apps"; color: #ffffffcc; font-family: Theme.body; font-size: 16px; horizontal-alignment: center;
+        text: @tr("No recent apps"); color: #ffffffcc; font-family: Theme.body; font-size: 16px; horizontal-alignment: center;
     }
     // the memory bar: system, Android and swap over RAM plus swap, as the
     // user wants it (a thin line marks where the RAM ends); it shrinks as soon
@@ -2461,7 +2641,7 @@ export component SwitcherScreen inherits Rectangle {
         animate tone { duration: 400ms; }
         Text {
             x: 2px; y: 0; height: 16px;
-            text: Shell.mem-freed > 0 ? Shell.mem-freed + " MB freed" : (Sys.mem-used + Sys.swap-used) + " MB used";
+            text: Shell.mem-freed > 0 ? Shell.mem-freed + @tr(" MB freed") : (Sys.mem-used + Sys.swap-used) + @tr(" MB used");
             color: Shell.mem-freed > 0 ? #9df0b4 : #ffffff; font-family: Theme.body; font-size: 13px; font-weight: 600;
             animate color { duration: 300ms; }
         }
@@ -2508,13 +2688,13 @@ export component SwitcherScreen inherits Rectangle {
     swapt := Text {
         z: 300;
         x: ram.x + ram.width - self.width - 2px; y: ram.y + 38px; height: 12px;
-        text: "Swap " + Sys.swap-used + " MB";
+        text: @tr("Swap ") + Sys.swap-used + @tr(" MB");
         color: #ffffffb0; font-family: Theme.body; font-size: 11px;
     }
     if root.n > 0: PillButton {
         z: 300;
         x: (root.width - self.width) / 2; y: root.height - root.bottom-pad - 72px; height: 52px;
-        label: "Clear all"; icon: Icons.close; active: true;
+        label: @tr("Clear all"); icon: Icons.close; active: true;
         clicked => { root.clearing = true; }
     }
 }

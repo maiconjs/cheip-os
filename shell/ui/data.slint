@@ -7,7 +7,7 @@ export struct BatApp { name: string, glyph: string, share: float, detail: string
 // a small app icon inside a folder tile
 export struct MiniIcon { glyph: string, picture: image, has-picture: bool, tone: color, tone-on: color }
 export struct AppEntry { id: string, name: string, initial: string, android: bool, glyph: string, picture: image, has-picture: bool, badge: int, tone: color, tone-on: color, removable: bool, running: bool, folder: bool, kids: [MiniIcon] }
-export struct NotifItem { id: int, app: string, app-id: string, glyph: string, time: string, text: string, android: bool, progress: float }
+export struct NotifItem { id: int, app: string, app-id: string, glyph: string, time: string, text: string, android: bool, progress: float, actions: int }
 export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
@@ -20,10 +20,11 @@ export struct NoteItem { id: int, title: string, body: string, pinned: bool, col
 export struct CallRow { name: string, number: string, when: string, dir: string, initial: string, day: string, detail: string, first: bool, last: bool, known: bool }
 // section: the header when this row starts a group (Favorites, A, B...)
 export struct ContactRow { name: string, number: string, initial: string, favorite: bool, section: string, first: bool, last: bool }
-export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string }
+// selected: ticked in multi-select
+export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string, selected: bool }
 // day: a day separator above this bubble ("" none); state: delivery line under
 // a sent bubble; tail: last of a group (the corner and the time show); idx: place in the thread
-export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int }
+export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int, selected: bool }
 export struct WebBlock { kind: int, text: string, href: string }
 export struct LogSection { title: string, body: string }
 export struct TabRow { title: string, url: string, initial: string }
@@ -63,6 +64,10 @@ export global Sys {
     in property <bool> bt-connected: false;
     in property <bool> has-backlight: true;
     in property <bool> has-audio: true;
+    // a tablet (600 px or more on the shorter side): texts say "tablet", and
+    // previews of the device are drawn sideways
+    in property <bool> tablet: false;
+    in property <string> dev: "phone";
     // Display & touch
     in-out property <int> display-size: 1;
     in-out property <int> screen-timeout: 1;
@@ -170,6 +175,8 @@ export global Sys {
     // Android images downloaded (Settings shows "Set up" until then)
     in property <bool> android-ready: true;
     in property <bool> eco-on: false;
+    // what Battery Saver does on this phone (cores, top speed), from the shell
+    in property <string> saver-words: "2 of 4 cores, up to 787 MHz";
     in property <bool> wifi-on: true;
     // Associated to a network (the status bar icon shows only then)
     in property <bool> wifi-connected: false;
@@ -181,6 +188,8 @@ export global Sys {
     // Lock screen: 0 swipe, 1 PIN, 2 pattern; its two shortcuts (torcia,
     // camera, calculator, notes, none) and how much of the notifications shows
     in property <int> lock-type: 0;
+    // digits of the PIN (0: not known yet, then OK is on the keypad)
+    in property <int> lock-len: 0;
     in property <string> lock-left: "torcia";
     in property <string> lock-right: "camera";
     // their icons (any app can be a shortcut)
@@ -250,6 +259,9 @@ export struct WlLayer { x: length, y: length, w: length, h: length, img: image }
 export global Shell {
     // Short vibration for system buttons
     callback haptic();
+    // Gesture strip: a tap on it is handed to what is under it (x, y in the window)
+    callback tap-through(length, length);
+    in-out property <bool> gbar-pass: false;
     // Boot animation (off in the web demo screenshots)
     in-out property <bool> show-splash: true;
     in-out property <ScreenId> screen: ScreenId.lock;
@@ -334,6 +346,13 @@ export global Shell {
     in property <string> toast: "";
     in-out property <bool> toast-shown: false;
     callback open-notification(int);
+    // what a notification lets you do in place (actions: 1 answer, 2 play)
+    callback notif-reply(int, string);
+    // Reply on a notification: a card at the top with the message and a
+    // field, the keyboard opens under it
+    in-out property <NotifItem> quick-reply;
+    in-out property <bool> quick-reply-open: false;
+    callback notif-play(int);
     callback dismiss-notification(int);
     callback clear-notifications();
     callback volume-step(int);
@@ -417,7 +436,88 @@ export global Notes {
 
 export global Cam {
     in property <bool> available: false;
+    // a problem to show over the picture ("" = none)
     in property <string> message: "Camera sensor not supported on this model yet";
+    // the preview, already turned upright
+    in property <image> frame;
+    // frames are coming in
+    in property <bool> live: false;
+    // "12 MP · 4:3"
+    in property <string> label: "";
+    // the rear lens button ("1×", "0.5×"); "" when there is one rear lens
+    in property <string> lens: "";
+    in property <bool> front: false;
+    in property <bool> can-flip: false;
+    in property <bool> has-flash: false;
+    // 0 off, 1 on for photos, 2 torch
+    in-out property <int> flash: 0;
+    // 0 photo, 1 video
+    in-out property <int> mode: 0;
+    // a photo is being taken
+    in property <bool> busy: false;
+    in property <bool> recording: false;
+    in property <string> rec-time: "0:00";
+    in property <image> last;
+    in property <bool> has-last: false;
+    // the last photo or video, full screen
+    in property <bool> review: false;
+    in property <image> review-image;
+    in property <string> review-title: "";
+    // every lens on the side in use, as zoom labels ("0.5×", "1×"), and the
+    // one in use (Camera Lite's row of pills over the picture)
+    in property <[string]> lenses;
+    in property <int> lens-cur: 0;
+    callback pick-lens(int);
+    // self-timer: 0, 3 or 10 seconds; counting: what is left
+    in property <int> timer: 0;
+    in property <int> counting: 0;
+    callback timer-next();
+    // 0 = 4:3, 1 = 16:9 (photos are cut to it)
+    in property <int> aspect: 0;
+    callback aspect-next();
+    in property <bool> grid: false;
+    callback grid-toggle();
+    // the level line (an option of the app): on, and how far the phone leans
+    in property <bool> level: false;
+    in property <float> roll: 0;
+    in property <bool> roll-ok: false;
+    callback shutter();
+    callback flip();
+    callback next-lens();
+    callback flash-mode();
+    callback set-mode(int);
+    callback open-last();
+    callback close-review();
+}
+
+// TV remote, filled by ctl_remote.rs on devices that ship an infrared helper
+export global Remote {
+    in property <[string]> brands;
+    in-out property <int> brand: 0;
+    // why the last press was not sent
+    in property <string> status: "";
+    callback pick(int);
+    callback send(string);
+    in-out property <bool> picking: false;
+    in property <string> brand-name;
+    // a TV you saved (it can be deleted)
+    in property <bool> custom: false;
+    callback delete-custom();
+    // find the code of a TV: ask which brand, then try the codes one by one
+    in-out property <bool> finding: false;
+    // 0 brand, 1 asking about a key, 2 name it, 3 nothing worked
+    in property <int> find-phase: 0;
+    in property <int> find-step: 0;
+    in property <int> find-index: 0;
+    in property <int> find-total: 0;
+    in property <string> find-worked;
+    callback find-open();
+    callback find-start(string);
+    callback find-send();
+    callback find-yes();
+    callback find-no();
+    callback find-restart();
+    callback find-save(string);
 }
 
 export global Phone {
@@ -467,8 +567,24 @@ export global Phone {
     callback country-search(string);
 }
 
+// The share menu, as on Android: text or a link to Messages, Novagram,
+// Mail and the chat apps installed in Android
+export global ShareG {
+    in-out property <bool> open: false;
+    in property <string> title: "";
+    in property <string> text: "";
+    in property <[AppEntry]> targets;
+    // what to share: a title (subject of a mail) and the text or link
+    callback share(string, string);
+    callback pick(string);
+    callback copy();
+}
+
 export global Msg {
     in property <bool> modem-ok: false;
+    // a text to start a new message with (from the share menu)
+    in-out property <string> draft: "";
+    in property <int> share-gen: 0;
     in property <[ThreadRow]> threads;
     in property <string> open-number: "";
     in property <string> open-name: "";
@@ -481,6 +597,21 @@ export global Msg {
     in property <string> query: "";
     callback search(string);
     callback delete-thread(string);
+    // multi-select: conversations in the list, messages in the open one.
+    // A long press starts it; a tap then ticks or unticks
+    in property <int> sel-threads: 0;
+    in property <int> sel-msgs: 0;
+    // the one conversation ticked ("" when not exactly one)
+    in property <string> sel-name: "";
+    callback select-thread(string);
+    callback select-msg(int);
+    callback select-all();
+    callback clear-selection();
+    // ticked conversations: read (true) or unread (false)
+    callback mark-selected(bool);
+    callback delete-selected();
+    // ticked messages: into the keyboard's clipboard
+    callback copy-selected();
     // send a failed message again (its idx)
     callback retry(int);
     callback open-thread(string);
@@ -547,6 +678,11 @@ export global Weather {
     in property <[WxPlace]> places;
     in property <[WxPlace]> results;
     in-out property <bool> adding: false;
+    // "Use my location": waiting for the GPS, and the ask to turn it on
+    in property <bool> locating: false;
+    in-out property <bool> gps-ask: false;
+    callback here();
+    callback gps-allow();
     callback refresh();
     callback search(string);
     callback add(int);
@@ -555,7 +691,7 @@ export global Weather {
     callback opened();
 }
 
-export struct MailRow { uid: int, from: string, subject: string, snippet: string, when: string, unread: bool, attach: bool, initial: string }
+export struct MailRow { uid: int, from: string, subject: string, snippet: string, when: string, unread: bool, attach: bool, initial: string, flag: bool }
 export struct MailBox { label: string, kind: string }
 export struct MailAtt { name: string, size: string }
 // Mail: IMAP and SMTP straight to the mail server, only while the app is open
@@ -572,6 +708,10 @@ export global MailG {
     in property <string> error: "";
     in property <string> toast: "";
     in-out property <bool> drawer: false;
+    // the folder sheet picks where the open mail goes
+    in-out property <bool> moving: false;
+    in-out property <bool> searching: false;
+    in property <string> query: "";
     // reading
     in-out property <bool> reading: false;
     in property <bool> r-loading: false;
@@ -584,9 +724,12 @@ export global MailG {
     in property <string> r-body: "";
     in property <bool> r-html: false;
     in property <[MailAtt]> r-atts;
+    in property <bool> r-flag: false;
     // writing
     in-out property <bool> composing: false;
     in property <string> c-to: "";
+    in property <string> c-cc: "";
+    in property <string> c-bcc: "";
     in property <string> c-subject: "";
     in property <string> c-body: "";
     in property <int> c-gen: 0;
@@ -609,7 +752,14 @@ export global MailG {
     callback reply(bool);
     callback forward();
     callback compose();
-    callback send(string, string, string);
+    // to, cc, bcc, subject, text
+    callback send(string, string, string, string, string);
+    // closed without sending: what was written is kept for the next time
+    callback keep-draft(string, string, string, string, string);
+    callback search(string);
+    callback search-close();
+    callback star-open();
+    callback move-open(int);
     callback save-att(int);
     callback view-html();
     callback email-typed(string);
@@ -667,6 +817,8 @@ export global Radio {
 export struct WebTab { title: string, url: string, host: string }
 // Cheip Web: the native bar, tabs and menu over the page engine
 export global WebG {
+    // a page (a video) asked for the whole screen: no bars
+    in property <bool> full: false;
     in property <string> url: "";
     in property <string> host: "";
     in property <string> title: "";
@@ -732,7 +884,7 @@ export global Web {
 
 export global Files {
     in-out property <string> view: "home";
-    in property <string> title: "Files";
+    in property <string> title: @tr("Files");
     in property <[CatRow]> categories;
     in property <string> storage: "";
     in property <float> storage-ratio: 0;
@@ -784,6 +936,8 @@ export global Files {
     in property <string> apk-version: "";
     in property <string> apk-details: "";
     in property <bool> apk-compat: true;
+    // this package is already on the phone: installing it is an update
+    in property <bool> apk-installed: false;
     in property <string> apk-note: "";
     // "ready", "installing", "done", "error"
     in property <string> apk-state: "ready";
@@ -807,6 +961,7 @@ export global Files {
     callback stop-audio();
 }
 
+export struct OptRow { key: string, label: string, hint: string, kind: int, on: bool, choices: [string], sel: int }
 export global Settings {
     // rows still applying a change (CPU speed, RAM boost...): a spinning wheel
     in property <string> busy-key: "";
@@ -817,6 +972,13 @@ export global Settings {
     in property <[string]> choice-items;
     in property <int> choice-cur: -1;
     callback choice-picked(string, int);
+    // switching the language: a short loading screen while the words change
+    in property <bool> lang-busy: false;
+    // a short text asked from a row (the device name in About)
+    in-out property <bool> name-open: false;
+    in property <string> name-title;
+    in property <string> name-text;
+    callback name-done(string);
     in-out property <string> page: "";
     // Lock screen setup: 1 choose a PIN, 2 a pattern; verify the current one first
     in-out property <int> lock-setup: 0;
@@ -848,8 +1010,12 @@ export global Settings {
     in property <string> info-id: "";
     in property <string> info-glyph: "";
     in property <bool> info-android: false;
+    // what this app may use (camera, microphone, network...): switches
+    in property <[OptRow]> info-perms;
+    in property <string> info-perm-note: "";
+    callback info-perm(string, bool);
     in property <[SRow]> rows;
-    in property <string> title: "Settings";
+    in property <string> title: @tr("Settings");
     in property <int> depth: 0;
     in-out property <string> query: "";
     in property <[SRow]> hits;
@@ -872,6 +1038,8 @@ export global Style {
     in-out property <int> grid-cols: 4;
     // home grid rows chosen in Settings (0: as many as fit)
     in-out property <int> grid-rows: 0;
+    // sideways (tablets): columns chosen in Settings, 0 = as many as fit
+    in-out property <int> grid-land: 0;
     in-out property <int> icon-size: 1;
     // app names under the home icons (Display settings)
     in-out property <bool> labels: false;
@@ -993,6 +1161,8 @@ export global DetoxG {
     in-out property <bool> night: false;
     in property <[DetoxItem]> apps;
     in property <[DetoxItem]> chosen;
+    // always on the Detox home, never in the list to choose from
+    in property <[DetoxItem]> fixed;
     // the app list sheet in the Detox app
     in-out property <bool> picking: false;
     in property <string> words-a: "ten past";
@@ -1029,6 +1199,11 @@ export global StoreG {
     in property <string> detail-desc: "";
     in property <string> detail-meta: "";
     in property <[image]> detail-shots;
+    // a Linux app: what it may use (off until allowed here)
+    in property <bool> detail-perms: false;
+    in property <bool> perm-cam: false;
+    in property <bool> perm-mic: false;
+    callback set-perm(string, string, bool);
     callback open-detail(string);
     // updates: installed apps with a newer version, their own page
     in property <[StoreItem]> updates;
@@ -1048,7 +1223,6 @@ export global StoreG {
 }
 // The options and info page of a Cheip app (gear at the top right of each app)
 // kind: 0 switch, 1 choice (Segmented), 2 action (a row to tap)
-export struct OptRow { key: string, label: string, hint: string, kind: int, on: bool, choices: [string], sel: int }
 export global AppOpts {
     in-out property <bool> open: false;
     in property <string> id: "";
@@ -1058,6 +1232,8 @@ export global AppOpts {
     in property <string> whatsnew: "";
     in property <string> about: "";
     in property <string> facts: "";
+    // GitHub names of the people who worked on this app ("" none)
+    in property <string> credits: "";
     in property <[OptRow]> options;
     in property <bool> removable: false;
     in property <bool> installed: true;

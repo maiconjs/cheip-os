@@ -1,6 +1,11 @@
 #!/bin/sh
 # Azioni privilegiate richieste dalla shell, via doas.
 # Accetta solo i comandi elencati qui sotto, con argomenti fissi.
+# Temporary files in a private directory: fixed names in /tmp could be
+# planted as symlinks by any user and root would write through them
+# (security report, 11/12)
+TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
+trap 'rm -rf "$TMPD"' EXIT
 
 set -eu
 
@@ -15,10 +20,16 @@ acmd() {
 # The graphics overclock lives in the device tree: patch the one in /boot
 # again (adds or removes the extra GPU step), used from the next start
 oc_dtb() {
-	D=/boot/qcom-msm8926-microsoft-superman-lte.dtb
+	N=$(cat /var/lib/cheip/lumia-dtb 2>/dev/null)
+	S=/var/lib/cheip/${N%.dtb}-patched.dtb
+	case "$N" in
+		qcom-msm8926-microsoft-tesla.dtb|qcom-msm8226-microsoft-dempsey.dtb|qcom-msm8226-microsoft-makepeace.dtb) ;;
+		*) N=qcom-msm8926-microsoft-superman-lte.dtb; S=/var/lib/cheip/superman-patched.dtb ;;
+	esac
+	D=/boot/$N
 	[ -s "$D" ] || return 0
-	python3 /usr/libexec/cheip/dtb-lumia.py "$D" /tmp/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark /tmp/cheip-oc.dtb && cp /tmp/cheip-oc.dtb "$D" && cp /tmp/cheip-oc.dtb /var/lib/cheip/superman-patched.dtb
-	rm -f /tmp/cheip-oc.dtb
+	python3 /usr/libexec/cheip/dtb-lumia.py "$D" "$TMPD"/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark "$TMPD"/cheip-oc.dtb && cp "$TMPD"/cheip-oc.dtb "$D" && cp "$TMPD"/cheip-oc.dtb "$S"
+	rm -f "$TMPD"/cheip-oc.dtb
 }
 
 case "${1:-}" in
@@ -37,7 +48,14 @@ case "${1:-}" in
 		# package that is not on the phone yet
 		R=$(grep -m1 'cheip-os/ota' /etc/apk/repositories)
 		echo "$R" > /run/cheip-ota-repos
-		PK="cheip-shell postmarketos-ui-cheip linux-postmarketos-qcom-msm8226"
+		# The kernel this phone runs (msm8226 on the Lumia, sm8150 on the G8X)
+		KP=$(apk info 2>/dev/null | grep -m1 '^linux-postmarketos-' || echo linux-postmarketos-qcom-msm8226)
+		PK="cheip-shell postmarketos-ui-cheip $KP"
+		# A device that names its own packages in this file gets those instead
+		# of the kernel guess above (a port whose kernel package has another name)
+		if [ -f /usr/share/cheip/ota-packages ]; then
+			PK="cheip-shell postmarketos-ui-cheip $(grep -Ex '[a-z0-9][a-z0-9._+-]*' /usr/share/cheip/ota-packages | tr '\n' ' ')"
+		fi
 		# Store apps that are installed get their updates too
 		PK="$PK $(apk info 2>/dev/null | grep '^cheip-app-' | tr '\n' ' ')"
 		# A package left behind (a new dependency only the full index has: 0.4.85
@@ -110,9 +128,15 @@ case "${1:-}" in
 		# storage takes the rest, used only after the compressed part
 		# (lower priority), when there is room for it plus 512 MB
 		total=$(echo "${2:-}" | tr -cd 0-9); [ -n "$total" ] || { echo "uso: zram MB" >&2; exit 2; }
-		[ "$total" -le 4096 ] || total=4096
-		mb=$total; [ "$mb" -le 1024 ] || mb=1024
-		fmb=$((total - mb))
+		# all of it compressed in memory, up to this device's own RAM rounded
+		# up to a whole GB (1 GB on the Lumia, 6 GB on a 6 GB phone)
+		cap=$(awk '/MemTotal/ {print int(($2 / 1024 + 1023) / 1024) * 1024}' /proc/meminfo 2>/dev/null)
+		case "$cap" in ''|*[!0-9]*) cap=1024 ;; esac
+		[ "$cap" -ge 1024 ] || cap=1024
+		[ "$cap" -le 8192 ] || cap=8192
+		[ "$total" -le "$cap" ] || total=$cap
+		mb=$total
+		fmb=0
 		mkdir -p /var/lib/cheip; echo "$mb" > /var/lib/cheip/zram; echo "$fmb" > /var/lib/cheip/swapfile
 		SF=/var/cheip-swap
 		{
@@ -157,6 +181,36 @@ case "${1:-}" in
 			fi
 			grep zram /proc/swaps || echo "no compressed swap"
 		} >> /var/log/cheip-zram.txt 2>&1 || true
+		;;
+	wifi-connect)
+		# A Wi-Fi network with a password, for the shell that runs as the
+		# phone's user: SSID, UUID, SSID bytes and password on stdin (never on
+		# a command line), the keyfile written as root, readable only by root
+		IFS= read -r SSID || exit 2
+		IFS= read -r UUID || exit 2
+		IFS= read -r BYTES || exit 2
+		IFS= read -r PSK || exit 2
+		[ -n "$SSID" ] && [ -n "$BYTES" ] || exit 2
+		case "$UUID" in *[!0-9a-f-]*|"") exit 2 ;; esac
+		case "$BYTES" in *[!0-9\;]*) exit 2 ;; esac
+		nmcli connection delete id "$SSID" >/dev/null 2>&1 || true
+		FILE="/etc/NetworkManager/system-connections/cheip-${UUID}.nmconnection"
+		umask 0177
+		{
+			printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n' "$(printf '%s' "$SSID" | tr '\r\n' '  ')" "$UUID"
+			printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$BYTES"
+			printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$PSK"
+			printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+		} > "$FILE"
+		chmod 600 "$FILE"
+		nmcli connection load "$FILE" >/dev/null 2>&1 || true
+		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" 2>&1); then
+			exit 0
+		fi
+		nmcli connection delete uuid "$UUID" >/dev/null 2>&1 || true
+		rm -f "$FILE"
+		printf '%s\n' "$ERR" >&2
+		exit 1
 		;;
 	wifi-restart)
 		# Settings > Network: the Wi-Fi core is not answering. The audio DSP
@@ -464,6 +518,56 @@ case "${1:-}" in
 					acmd 15 package disable-user --user 0 "$p" >/dev/null 2>&1
 				done
 				touch $F ;;
+			perms|perm)
+				# What an Android app may use, for Settings > Apps: read from
+				# Android itself and changed there (it has to be running)
+				case "${3:-}" in
+					*[!A-Za-z0-9._]*|'') echo "bad package" >&2; exit 2 ;;
+				esac
+				names() {
+					case "$1" in
+						cam) echo "android.permission.CAMERA" ;;
+						mic) echo "android.permission.RECORD_AUDIO" ;;
+						loc) echo "android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION" ;;
+						contacts) echo "android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS" ;;
+						notif) echo "android.permission.POST_NOTIFICATIONS" ;;
+						files) echo "android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO" ;;
+						phone) echo "android.permission.READ_PHONE_STATE android.permission.CALL_PHONE" ;;
+						sms) echo "android.permission.READ_SMS android.permission.SEND_SMS android.permission.RECEIVE_SMS" ;;
+					esac
+				}
+				if [ "$2" = perms ]; then
+					# "req KEY" for what the app asks for, "on KEY" for what it has
+					d=$(timeout 20 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/dumpsys package "$3" 2>/dev/null) || exit 1
+					[ -n "$d" ] || exit 1
+					for k in cam mic loc contacts notif files phone sms; do
+						for n in $(names $k); do
+							if echo "$d" | grep -q "^ *$n\b"; then echo "req $k"; break; fi
+						done
+						for n in $(names $k); do
+							if echo "$d" | grep -q "$n: granted=true"; then echo "on $k"; break; fi
+						done
+					done
+				else
+					ns=$(names "${4:-}"); [ -n "$ns" ] || { echo "bad permission" >&2; exit 2; }
+					case "${5:-}" in on) act=grant ;; off) act=revoke ;; *) echo "uso: android perm PKG KEY on|off" >&2; exit 2 ;; esac
+					ok=1
+					for n in $ns; do
+						acmd 15 package $act "$3" "$n" >/dev/null 2>&1 && ok=0
+					done
+					exit $ok
+				fi
+				;;
+			share)
+				# Text or a link to an Android app, as Android's own share menu
+				# does: a SEND intent for that package. No shell in between,
+				# the text is one argument
+				case "${3:-}" in
+					*[!A-Za-z0-9._]*|'') echo "bad package" >&2; exit 2 ;;
+				esac
+				[ -n "${4:-}" ] || { echo "nothing to share" >&2; exit 2; }
+				acmd 20 activity start-activity -a android.intent.action.SEND -t text/plain -f 0x10000000 --es android.intent.extra.TEXT "$4" -p "$3" >/dev/null 2>&1
+				;;
 			has|uninstall|force-stop)
 				case "${3:-}" in
 					*[!A-Za-z0-9._]*|'') echo "bad package" >&2; exit 2 ;;
@@ -474,7 +578,7 @@ case "${1:-}" in
 					force-stop) acmd 15 activity force-stop "$3" >/dev/null 2>&1; true ;;
 				esac
 				;;
-			*) echo "uso: android start|stop|setup|booted|unfreeze|freeze|slim|pkgs|du|has|uninstall|force-stop" >&2; exit 2 ;;
+			*) echo "uso: android start|stop|setup|booted|unfreeze|freeze|slim|pkgs|du|has|uninstall|force-stop|perms|perm|share" >&2; exit 2 ;;
 		esac
 		;;
 	browser)
@@ -575,7 +679,9 @@ case "${1:-}" in
 		# power in BlueZ. 0.6.10 called rfkill as the user: it failed in
 		# silence and the switch went back off
 		case "${2:-}" in
-			on) rfkill unblock bluetooth; sleep 0.5; timeout 8 bluetoothctl power on >/dev/null 2>&1 ;;
+			on) rfkill unblock bluetooth; sleep 0.5; timeout 8 bluetoothctl power on >/dev/null 2>&1
+				# the name chosen in Settings > About
+				[ -s /var/lib/cheip/devname ] && timeout 6 bluetoothctl system-alias "$(head -n 1 /var/lib/cheip/devname)" >/dev/null 2>&1 ;;
 			off) timeout 8 bluetoothctl power off >/dev/null 2>&1; rfkill block bluetooth ;;
 			*) echo "uso: bt on|off" >&2; exit 2 ;;
 		esac
@@ -587,6 +693,50 @@ case "${1:-}" in
 		shift
 		exec bluetoothctl "$@"
 		;;
+	modem)
+		# reprobe: ModemManager looks at the modem again (a SIM put in
+		# while the phone is on); it never does on its own once it found
+		# the modem without a SIM
+		case "${2:-}" in
+			reprobe) rc-service modemmanager restart >/dev/null 2>&1 & ;;
+			# gps-on: the modem's GPS straight over QMI, also without a SIM
+			# (ModemManager gives up on a modem with no SIM and never turns
+			# its GPS on). The modem goes to low power if it was left
+			# shutting down (radio off, GPS allowed, like airplane mode), the
+			# NMEA lines go to /run/cheip-gnss/nmea for the shell to read.
+			# It stops by itself after 3 minutes unless asked again
+			gps-on)
+				D=/run/cheip-gnss
+				mkdir -p "$D"; chmod 755 "$D"
+				touch "$D/wanted"
+				if [ -f "$D/pid" ] && kill -0 "$(cat "$D/pid")" 2>/dev/null; then exit 0; fi
+				Q=$(ls /dev/wwan0qmi* 2>/dev/null | head -1)
+				[ -n "$Q" ] && command -v qmicli >/dev/null || { echo "no modem or qmicli" >&2; exit 1; }
+				(
+					if timeout 15 qmicli -p -d "$Q" --dms-get-operating-mode 2>/dev/null | grep -q "shutting-down\|offline"; then
+						timeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=low-power >/dev/null 2>&1
+					fi
+					CID=$(timeout 15 qmicli -p -d "$Q" --loc-start --client-no-release-cid 2>/dev/null | sed -n "s/.*CID: .\([0-9]*\).*/\1/p" | head -1)
+					[ -n "$CID" ] || exit 1
+					echo "$CID" > "$D/cid"
+					qmicli -p -d "$Q" --loc-follow-nmea --client-cid="$CID" --client-no-release-cid 2>/dev/null | while read -r line; do
+						case "$line" in
+							*GGA,*|*RMC,*) printf '%s\n' "$line" > "$D/nmea.new"; mv "$D/nmea.new" "$D/nmea"; chmod 644 "$D/nmea" ;;
+						esac
+						# nobody asked for 3 minutes: stop
+						if [ -n "$(find "$D/wanted" -mmin +3 2>/dev/null)" ]; then
+							timeout 15 qmicli -p -d "$Q" --loc-stop --client-cid="$CID" >/dev/null 2>&1
+							pkill -f -- "--client-cid=$CID" 2>/dev/null
+							break
+						fi
+					done
+					rm -f "$D/pid"
+				) </dev/null >/dev/null 2>&1 &
+				echo $! > "$D/pid"
+				;;
+			*) echo "uso: modem reprobe|gps-on" >&2; exit 2 ;;
+		esac
+		;;
 	airplane)
 		# every radio off (on) or back on (off)
 		case "${2:-}" in
@@ -594,6 +744,91 @@ case "${1:-}" in
 			off) rfkill unblock all ;;
 			*) echo "uso: airplane on|off" >&2; exit 2 ;;
 		esac
+		# radios without an rfkill switch: the device ships its own part
+		[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane "$2"
+		;;
+	flag)
+		# Marker files the shell keeps in /var/lib/cheip (it is a normal user,
+		# the folder is root's). Only these names
+		case "${3:-}" in
+			android-warm|oc-crashed|oc-gpu-crashed|remote-on) ;;
+			pkg-tried-*) case "${3#pkg-tried-}" in ''|*[!a-z0-9_-]*) echo "flag: name not allowed" >&2; exit 2 ;; esac ;;
+			*) echo "flag: name not allowed" >&2; exit 2 ;;
+		esac
+		mkdir -p /var/lib/cheip
+		case "${2:-}" in
+			set) echo 1 > "/var/lib/cheip/$3" ;;
+			clear) rm -f "/var/lib/cheip/$3" ;;
+			*) echo "uso: flag set|clear NAME" >&2; exit 2 ;;
+		esac
+		;;
+	audio-route)
+		# ALSA "default" for every app (the shell asks: it is a normal user and
+		# /etc is not its to write). phone, or the MAC of Bluetooth headphones
+		t="${2:-}"
+		case "$t" in
+			phone)
+				if grep -q "Lumia 735" /proc/asound/cards 2>/dev/null; then
+					# The 735's sound path takes 48 kHz, 16 bit, stereo and nothing
+					# else: GStreamer asked for the file's own format and the
+					# driver refused (no sound and a video that never started in
+					# the browser, 09/12). So everything is converted to that, and
+					# mixed, so a system sound does not find the card busy
+					cat > /etc/asound.conf.new <<-'EOF'
+					# Cheip OS: sound goes to the phone, v2
+					pcm.cheipmix {
+						type dmix
+						ipc_key 573148
+						ipc_perm 0666
+						slave {
+							pcm "hw:L735,0"
+							format S16_LE
+							rate 48000
+							channels 2
+							period_size 1024
+							buffer_size 8192
+						}
+					}
+					pcm.!default {
+						type plug
+						slave.pcm "cheipmix"
+					}
+					ctl.!default {
+						type hw
+						card L735
+					}
+					EOF
+				else
+					echo "# Cheip OS: sound goes to the phone, v2" > /etc/asound.conf.new
+				fi
+				;;
+			[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
+				printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave.pcm "bluealsa"' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				;;
+			*) echo "uso: audio-route phone|MAC" >&2; exit 2 ;;
+		esac
+		chmod 644 /etc/asound.conf.new && mv /etc/asound.conf.new /etc/asound.conf
+		;;
+	devname)
+		# The device's name (Settings > About): what Bluetooth and the network
+		# show. Letters, digits, spaces and . _ - only, 30 at most
+		n="${2:-}"
+		case "$n" in ''|*[!A-Za-z0-9\ ._-]*) echo "devname: name not allowed" >&2; exit 2 ;; esac
+		[ "${#n}" -le 30 ] || { echo "devname: too long" >&2; exit 2; }
+		# the network name: lower case, dashes for the rest
+		h=$(printf '%s' "$n" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+		[ -n "$h" ] || h=cheip
+		echo "$h" > /etc/hostname
+		hostname "$h" 2>/dev/null
+		if grep -q "cheip-devname" /etc/hosts 2>/dev/null; then
+			sed -i "s/^127\.0\.1\.1 .*# cheip-devname$/127.0.1.1 $h # cheip-devname/" /etc/hosts
+		else
+			echo "127.0.1.1 $h # cheip-devname" >> /etc/hosts
+		fi
+		mkdir -p /var/lib/cheip
+		printf '%s\n' "$n" > /var/lib/cheip/devname
+		# Bluetooth: now if it is on, and at every power on (see bluetooth on)
+		timeout 6 bluetoothctl system-alias "$n" >/dev/null 2>&1
 		;;
 	deepsleep)
 		# CPU deep sleep (device tree, from the next start), armed for a test
@@ -703,37 +938,79 @@ PY
 		for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
 			[ -w "$f" ] && echo $bv > "$f" 2>/dev/null
 		done
+		# Every phone its own numbers: each CPU cluster (cpufreq policy) is
+		# capped at a share of its own top speed, so the 735's 787 MHz and
+		# 1.09 GHz steps come out the same and a big.LITTLE phone gets
+		# the right ones for each cluster
+		S=${CHEIP_SYS:-/sys}
+		C=$S/devices/system/cpu
+		pol_top() { # top speed of a cluster now (turbo steps count with boost on)
+			t=$(cat "$1/cpuinfo_max_freq" 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0 ;; esac
+			if [ $bv = 1 ]; then
+				bt=$(tr ' ' '\n' < "$1/scaling_boost_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+				[ -n "$bt" ] && [ "$bt" -gt "$t" ] && t=$bt
+			fi
+			echo $t
+		}
+		pol_share() { # highest listed step at or below a share (percent) of the normal top
+			fr=$(tr ' ' '\n' < "$1/scaling_available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
+			[ -n "$fr" ] || { echo 0; return; }
+			mx=$(echo "$fr" | tail -n 1); lim=$((mx * $2 / 100)); best=$(echo "$fr" | head -n 1)
+			for f in $fr; do [ "$f" -le $lim ] && best=$f; done
+			echo $best
+		}
+		pols=$(ls -d $C/cpufreq/policy* 2>/dev/null)
+		[ -n "$pols" ] || pols=$C/cpu0/cpufreq
+		top=$(pol_top $C/cpu0/cpufreq)
+		share=
 		case "$p" in
-			low) max=787200 ;;
-			medium) max=1094400 ;;
-			''|*[!0-9]*) max=1190400 ;;
-			*) max=$p ;;
+			low) share=67 ;;
+			medium) share=92 ;;
+			''|*[!0-9]*) share= ;;
+			*) [ "$top" -gt 0 ] && share=$((p * 100 / top)) ;;
 		esac
-		# never above what the hardware lists right now (read after boost)
-		top=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)
-		case "$top" in ''|*[!0-9]*) top=0 ;; esac
-		if [ $bv = 1 ]; then
-			# some kernels keep the old cpuinfo_max_freq (1190400): the top
-			# turbo step counts then
-			bt=$(tr ' ' '\n' < /sys/devices/system/cpu/cpu0/cpufreq/scaling_boost_frequencies 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -n 1)
-			[ -n "$bt" ] && [ "$bt" -gt "$top" ] && top=$bt
-		fi
-		[ "$top" -gt 0 ] && [ "$max" -gt "$top" ] && max=$top
 		cores=on
-		if [ -e /var/lib/cheip/saver ]; then max=787200; cores=off; fi
-		# screen off: two cores are enough for calls, messages and alarms.
-		# And a low clock: with no deep idle the cores sit in WFI at the
-		# speed they last had, and measured on the 735 (05/12) they spent
-		# half of the screen-off time between 1.0 and 1.4 GHz, idle
-		[ -e /run/cheip-screen-off ] && { cores=off; max=600000; }
-		for n in 2 3; do
-			f=/sys/devices/system/cpu/cpu$n/online
-			[ -w "$f" ] || continue
-			if [ $cores = off ]; then echo 0 > "$f" 2>/dev/null; else echo 1 > "$f" 2>/dev/null; fi
+		[ -e /var/lib/cheip/saver ] && { cores=off; share=67; }
+		# screen off: half the cores are enough for calls, messages and
+		# alarms, at about half speed (measured on the 735 (05/12): with no
+		# deep idle the cores sat between 1.0 and 1.4 GHz, idle)
+		[ -e /run/cheip-screen-off ] && { cores=off; share=51; }
+		# which cores go off: on one cluster the upper half (2 and 3 of 4),
+		# on big.LITTLE every cluster but the slowest one
+		slow=; slowtop=0; npol=0
+		for P in $pols; do
+			npol=$((npol + 1)); t=$(cat "$P/cpuinfo_max_freq" 2>/dev/null); case "$t" in ''|*[!0-9]*) t=0 ;; esac
+			if [ -z "$slow" ] || [ "$t" -lt "$slowtop" ]; then slow=$P; slowtop=$t; fi
 		done
-		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq; do
-			[ -w "$f" ] && echo "$max" > "$f" 2>/dev/null
+		ncpu=$(ls -d $C/cpu[0-9]* 2>/dev/null | wc -l)
+		keep=" 0 "
+		if [ $npol -gt 1 ]; then
+			for c in $(cat "$slow/related_cpus" 2>/dev/null); do keep="$keep$c "; done
+		else
+			i=0; while [ $i -lt $(( (ncpu + 1) / 2 )) ]; do keep="$keep$i "; i=$((i + 1)); done
+		fi
+		on=0
+		for d in $C/cpu[0-9]*; do
+			n=${d##*cpu}; f=$d/online
+			case "$keep" in *" $n "*) on=$((on + 1)); [ -w "$f" ] && echo 1 > "$f" 2>/dev/null; continue ;; esac
+			if [ $cores = off ]; then
+				[ -w "$f" ] && echo 0 > "$f" 2>/dev/null
+			else
+				[ -w "$f" ] && echo 1 > "$f" 2>/dev/null; on=$((on + 1))
+			fi
 		done
+		max=0
+		for P in $pols; do
+			ptop=$(pol_top "$P")
+			if [ -n "$share" ]; then m=$(pol_share "$P" $share); [ "$m" -gt 0 ] || m=$ptop; else m=$ptop; fi
+			[ "$ptop" -gt 0 ] && [ "$m" -gt "$ptop" ] && m=$ptop
+			[ "$m" -gt 0 ] || continue
+			[ "$P" = "$slow" ] && max=$m
+			[ -w "$P/scaling_max_freq" ] && echo "$m" > "$P/scaling_max_freq" 2>/dev/null
+		done
+		[ $max -gt 0 ] || max=$top
+		# what Settings shows: cores on, of how many, the slowest cluster's cap
+		echo "$on $ncpu $max" > /run/cheip-cpu-now 2>/dev/null
 		for d in /sys/class/devfreq/*; do
 			[ -d "$d" ] || continue
 			case "$(cat "$d/name" 2>/dev/null)$d" in *gpu*|*kgsl*|*adreno*) ;; *) continue ;; esac
@@ -812,6 +1089,12 @@ PY
 		for f in /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us; do
 			[ -w "$f" ] && echo 1000 > "$f" 2>/dev/null
 		done
+		;;
+	sleep)
+		# Automatic sleep (ctl_sleep.rs): only devices that ship the helper
+		case "${2:-}" in ""|*[!0-9]*) echo "uso: sleep <seconds>" >&2; exit 2 ;; esac
+		[ -x /usr/libexec/cheip/cheip-sleep ] || exit 1
+		exec /usr/libexec/cheip/cheip-sleep "$2"
 		;;
 	boost)
 		mkdir -p /etc/cheip

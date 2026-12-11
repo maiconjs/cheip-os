@@ -22,7 +22,7 @@ concurrency:
   group: ports
 jobs:
   ports:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # main's copy of tools/device_check.py, run on the pull request's
       # device.json and file names (data only, nothing of theirs is run)
@@ -35,19 +35,35 @@ jobs:
         run: |
           set -e
           new=0
+          devprs=0
           for PR in $(gh api "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].number'); do
             SHA=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+            AUTHOR=$(gh api "repos/$REPO/pulls/$PR" --jq .user.login)
             files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')
             dirs=$(echo "$files" | awk -F/ '$1=="devices" && NF>=3 {print $2}' | sort -u)
             outside=$(echo "$files" | awk -F/ '!($1=="devices" && NF>=3)' | grep . || true)
             n=$(echo "$dirs" | grep -c . || true)
-            if [ "$n" = 0 ]; then st=success; msg="No device files"
+            # the shared system (shell, apps, updates, build, workflows) is the owner's:
+            # anyone else's change to it stays red and waits for the next release
+            if [ "$n" = 0 ] && [ "$AUTHOR" = "${REPO%%/*}" ]; then st=success; msg="Owner"
+            elif [ "$n" = 0 ]; then st=failure; msg="Shared system: the owner brings it in with a release"
             elif [ -z "$outside" ] && [ "$n" = 1 ]; then st=success; msg="Only devices/${dirs:0:80}/"
             else st=failure; msg="Changes files outside its device folder"; fi
             have=$(gh api "repos/$REPO/commits/$SHA/status" --jq '[.statuses[] | select(.context=="Own folder only")][0].state // ""')
             [ "$have" = "$st" ] || gh api -X POST "repos/$REPO/statuses/$SHA" -f state=$st -f context="Own folder only" -f description="$msg" >/dev/null
             echo "#$PR: $st ($msg)"
-            [ "$n" = 0 ] && continue
+            if [ "$n" = 0 ]; then
+              if [ "$st" = failure ]; then
+                marker="<!-- ports-shared -->"
+                seen=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq "[.[] | select(.body | contains(\"$marker\"))] | length")
+                if [ "$seen" = 0 ]; then
+                  body=$(printf '%s\nThanks! This changes the shared system (shell, apps, updates or builds), which every device runs. Those changes go in with a release, after testing on the devices already out there, so this pull request stays open until then and the owner merges it himself.\n\nPorts never need to wait for this: everything for a device goes in its own folder, `devices/<codename>/`. The guide: docs/OFFICIAL-PORTS.md\n' "$marker")
+                  gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+                fi
+              fi
+              continue
+            fi
+            devprs=1
             if ! gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' | grep -qx device; then
               gh api -X POST "repos/$REPO/issues/$PR/labels" -f 'labels[]=device' >/dev/null
               new=1
@@ -78,4 +94,7 @@ jobs:
             fi
           done
           # a new port in progress: the site lists it right away
-          [ "$new" = 0 ] || gh workflow run pages.yml -R "$REPO" --ref main
+          # the site follows the device pull requests: a new one, or new commits in one
+          if [ "$new" = 1 ] || { [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "$devprs" = 1 ]; }; then
+            gh workflow run pages.yml -R "$REPO" --ref main
+          fi

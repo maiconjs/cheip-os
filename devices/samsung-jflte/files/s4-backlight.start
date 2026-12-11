@@ -1,0 +1,2 @@
+#!/bin/sh
+(sleep 25; echo 0 > /sys/class/backlight/4700000.dsi.0/bl_power) &

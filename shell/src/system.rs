@@ -668,12 +668,13 @@ fn iio_has(prefix: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// In sysfs (IIO) or behind iio-sensor-proxy (a DSP's sensors)
 pub fn has_light_sensor() -> bool {
-    iio_has("in_illuminance")
+    iio_has("in_illuminance") || crate::sensorproxy::has("HasAmbientLight")
 }
 
 pub fn has_accelerometer() -> bool {
-    iio_has("in_accel")
+    iio_has("in_accel") || crate::sensorproxy::has("HasAccelerometer")
 }
 
 /// A GNSS receiver the kernel exposes
@@ -703,6 +704,19 @@ pub fn set_screen(on: bool) {
     }
     #[cfg(feature = "device")]
     i_slint_backend_linuxkms::set_screen_blank(!on);
+    set_key_lights(on);
+}
+
+/// The light of the hardware keys (capacitive Menu and Back beside Home,
+/// a keyboard backlight) follows the screen
+pub fn set_key_lights(on: bool) {
+    for d in class_dirs("leds") {
+        let n = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+        if n.contains("touchkey") || n.contains("button-backlight") || n.ends_with("kbd_backlight") {
+            let max = read_trim(d.join("max_brightness")).unwrap_or_else(|| "1".into());
+            let _ = fs::write(d.join("brightness"), if on { max } else { "0".into() });
+        }
+    }
 }
 
 pub fn set_brightness(v: f32) {
@@ -738,6 +752,62 @@ pub fn helper(args: &[&str]) -> bool {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
     run("doas", &full)
+}
+
+/// A marker file of Cheip OS in /var/lib/cheip, set or cleared. The shell
+/// is a normal user and that folder is root's: the helper does it (only the
+/// few names it knows)
+pub fn flag(name: &str, on: bool) -> bool {
+    let p = Path::new("/var/lib/cheip").join(name);
+    let direct = if on { fs::write(&p, b"1").is_ok() } else { !p.exists() || fs::remove_file(&p).is_ok() };
+    direct || helper(&["flag", if on { "set" } else { "clear" }, name])
+}
+
+/// A tablet (the shorter side of the screen is 600 px or more at the default
+/// display size): texts say "tablet" where they said "phone"
+pub static TABLET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "phone" or "tablet": what this device is called in texts
+pub fn dev_word() -> &'static str {
+    if TABLET.load(std::sync::atomic::Ordering::Relaxed) { "tablet" } else { "phone" }
+}
+
+/// A text written for a phone, as it reads on this device. Only the word
+/// for the device itself changes: Windows Phone, the Phone app, headphones
+/// and phone numbers stay
+pub fn dev_text(t: &str) -> String {
+    if !TABLET.load(std::sync::atomic::Ordering::Relaxed) || !t.contains("phone") {
+        return t.to_string();
+    }
+    let mut out = String::with_capacity(t.len() + 8);
+    let mut rest = t;
+    while let Some(i) = rest.find("phone") {
+        let before = rest[..i].chars().last();
+        let after = &rest[i + 5..];
+        let own = before.map_or(true, |c| !c.is_alphanumeric())
+            && !after.starts_with(" number") && !after.starts_with('s') && !after.chars().next().is_some_and(|c| c.is_alphanumeric());
+        out.push_str(&rest[..i]);
+        out.push_str(if own { "tablet" } else { "phone" });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// dev_text for the fixed texts in the code: the changed text is kept, so
+/// it can be handed out like the text it replaces
+pub fn dev_str(t: &'static str) -> &'static str {
+    if !TABLET.load(std::sync::atomic::Ordering::Relaxed) || !t.contains("phone") {
+        return t;
+    }
+    static KEPT: std::sync::Mutex<Vec<(&'static str, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = k.iter().find(|(a, _)| *a == t) {
+        return v;
+    }
+    let v: &'static str = Box::leak(dev_text(t).into_boxed_str());
+    k.push((t, v));
+    v
 }
 
 /// A Windows Phone system next to this one (its EFIESP partition): the
@@ -1199,6 +1269,52 @@ pub fn wifi_scan() -> Vec<WifiNet> {
         .unwrap_or_default()
 }
 
+/// What Battery Saver does on this phone, the same plan cheip-helper
+/// applies: (cores left on, cores in all, top speed in kHz). One cluster:
+/// half the cores; big.LITTLE: only the slowest cluster. Top speed: the
+/// highest step at or below 67% of that cluster's own top
+pub fn saver_plan() -> (usize, usize, u32) {
+    let c = Path::new("/sys/devices/system/cpu");
+    let total = fs::read_dir(c)
+        .map(|rd| rd.flatten().filter(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.strip_prefix("cpu").map(|r| !r.is_empty() && r.chars().all(|x| x.is_ascii_digit())).unwrap_or(false)
+        }).count())
+        .unwrap_or(4)
+        .max(1);
+    let mut pols: Vec<PathBuf> = fs::read_dir(c.join("cpufreq"))
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("policy")).unwrap_or(false)).collect())
+        .unwrap_or_default();
+    if pols.is_empty() {
+        pols.push(c.join("cpu0/cpufreq"));
+    }
+    let num = |p: &Path, f: &str| -> u32 { fs::read_to_string(p.join(f)).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) };
+    let slow = pols.iter().min_by_key(|p| num(p, "cpuinfo_max_freq")).cloned().unwrap_or_else(|| c.join("cpu0/cpufreq"));
+    let on = if pols.len() > 1 {
+        let r = fs::read_to_string(slow.join("related_cpus")).unwrap_or_default();
+        r.split_whitespace().count().max(1)
+    } else {
+        total.div_ceil(2)
+    };
+    let mut fr: Vec<u32> = fs::read_to_string(slow.join("scaling_available_frequencies")).unwrap_or_default().split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    fr.sort();
+    let khz = match fr.last() {
+        Some(&mx) => {
+            let lim = (mx as u64 * 67 / 100) as u32;
+            fr.iter().copied().filter(|f| *f <= lim).max().unwrap_or(fr[0])
+        }
+        None => 787_200,
+    };
+    (on, total, khz)
+}
+
+/// Battery Saver in words for this phone: "2 of 4 cores, up to 787 MHz"
+pub fn saver_words() -> String {
+    let (on, total, khz) = saver_plan();
+    let speed = if khz >= 1_000_000 { format!("{:.2} GHz", khz as f32 / 1_000_000.0) } else { format!("{} MHz", khz / 1000) };
+    crate::i18n::tr("%1 of %2 cores, up to %3").replace("%1", &on.to_string()).replace("%2", &total.to_string()).replace("%3", &speed)
+}
+
 pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     if password.is_empty() {
         let out = Command::new("nmcli").args(["dev", "wifi", "connect", ssid]).output().map_err(|_| "NetworkManager not available".to_string())?;
@@ -1213,6 +1329,34 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     }
     let bytes: String = ssid.bytes().map(|b| format!("{b};")).collect();
     let psk: String = password.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+    // The shell runs as the phone's user (0.6.36): the keyfile folder is
+    // root's, so the helper writes it, the password on its stdin
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::io::Write;
+        let ssid_line = ssid.replace(['\n', '\r'], " ");
+        let mut child = Command::new("doas")
+            .args(["-n", "/usr/libexec/cheip/cheip-helper", "wifi-connect"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|_| "Connection failed".to_string())?;
+        if let Some(mut i) = child.stdin.take() {
+            let _ = write!(i, "{ssid_line}\n{uuid}\n{bytes}\n{psk}\n");
+        }
+        let out = child.wait_with_output().map_err(|_| "Connection failed".to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        return if err.contains("Secrets were required") || err.contains("secrets") || err.contains("802-1X") {
+            Err("Wrong password".into())
+        } else {
+            Err("Connection failed".into())
+        };
+    }
+    let file = format!("/etc/NetworkManager/system-connections/cheip-{uuid}.nmconnection");
     let body = format!(
         "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
         ssid.replace(['\n', '\r'], " ")
@@ -1278,7 +1422,9 @@ pub fn pick_control(names: &[String]) -> Option<String> {
     // The Lumia codec card has no Master: its speaker path ends in RX4
     // (WCD9306) or RX3 (WCD9302, the Lumia 735)
     for want in ["Master", "A2DP", "RX4 Digital", "RX3 Digital", "Speaker", "PCM"] {
-        if let Some(n) = names.iter().find(|n| n.contains(want)) {
+        // the codec names are exact: "Digital RX3 Digital" (PM660L) is not
+        // the Lumia's "RX3 Digital" and does not drive a speaker there
+        if let Some(n) = names.iter().find(|n| if want.starts_with("RX") { n.starts_with(want) } else { n.contains(want) }) {
             return Some(n.clone());
         }
     }
@@ -1447,25 +1593,24 @@ pub fn bt_audio_sink() -> Option<String> {
 
 pub const ASOUND_CONF: &str = "/etc/asound.conf";
 
-/// ALSA "default" for every app: the Bluetooth headphones when connected
-/// (bluealsa), otherwise the sound card
-pub fn asound_conf(bt: Option<&str>) -> String {
+/// First line of /etc/asound.conf for a target: the file itself is written
+/// by the helper (the shell is a normal user), this line says which one is
+/// there. `bt`: the Bluetooth headphones, else the phone's own sound card
+pub fn asound_mark(bt: Option<&str>) -> String {
     match bt {
-        Some(mac) => format!(
-            "# Cheip OS: written by the shell, sound goes to Bluetooth\n\
-             defaults.bluealsa.device \"{mac}\"\n\
-             defaults.bluealsa.profile \"a2dp\"\n\
-             pcm.!default {{\n\ttype plug\n\tslave.pcm \"bluealsa\"\n}}\n\
-             ctl.!default {{\n\ttype bluealsa\n}}\n"
-        ),
-        None => "# Cheip OS: written by the shell, sound goes to the phone\n".into(),
+        Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
+        None => "# Cheip OS: sound goes to the phone, v2".into(),
     }
 }
 
+/// ALSA "default" for every app: the Bluetooth headphones when connected
+/// (bluealsa), otherwise the sound card
 pub fn audio_route() {
-    let want = asound_conf(bt_audio_sink().as_deref());
-    if fs::read_to_string(ASOUND_CONF).ok().as_deref() != Some(want.as_str()) {
-        let _ = fs::write(ASOUND_CONF, want);
+    let bt = bt_audio_sink();
+    let want = asound_mark(bt.as_deref());
+    let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
+    if have.as_deref() != Some(want.as_str()) {
+        helper(&["audio-route", bt.as_deref().unwrap_or("phone")]);
     }
 }
 
@@ -1515,6 +1660,18 @@ pub fn timezone() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tablet_words() {
+        TABLET.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(dev_text("About phone"), "About tablet");
+        assert_eq!(dev_text("restart the phone"), "restart the tablet");
+        assert_eq!(dev_text("Restart into Windows Phone"), "Restart into Windows Phone");
+        assert_eq!(dev_text("headphones and a phone number"), "headphones and a phone number");
+        assert_eq!(dev_text("This phone has a 32-bit processor"), "This tablet has a 32-bit processor");
+        TABLET.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(dev_text("About phone"), "About phone");
+    }
+
     use super::*;
 
     #[test]
@@ -1530,8 +1687,8 @@ mod tests {
         let v = parse_bt_devices("Device 11:22:33:44:55:66 JBL Flip 4\nDevice AA:BB:CC:DD:EE:FF AA-BB-CC-DD-EE-FF\nnoise\n");
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], ("11:22:33:44:55:66".into(), "JBL Flip 4".into()));
-        assert!(asound_conf(Some("11:22:33:44:55:66")).contains("defaults.bluealsa.device \"11:22:33:44:55:66\""));
-        assert!(!asound_conf(None).contains("bluealsa"));
+        assert!(asound_mark(Some("11:22:33:44:55:66")).ends_with("11:22:33:44:55:66"));
+        assert!(!asound_mark(None).contains("Bluetooth"));
         assert_eq!(pick_control(&["Mic".into(), "JBL A2DP".into()]).as_deref(), Some("JBL A2DP"));
         assert_eq!(pick_control(&["ADC1".into(), "RX1 Digital".into(), "RX4 Digital".into()]).as_deref(), Some("RX4 Digital"));
         assert_eq!(parse_db("Mono: 104 [-20.00dB]"), Some(-20.0));

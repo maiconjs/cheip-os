@@ -1,0 +1,65 @@
+{
+  "_": "Install steps for the Samsung Galaxy S4 GT-I9505 (jflte). lk2nd goes to the boot partition, Cheip OS to userdata, both from TWRP. Android is replaced.",
+  "methods": {
+    "emmc": {
+      "name": {
+        "en": "Install to the internal memory (TWRP)",
+        "it": "Installa nella memoria interna (TWRP)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd in the boot partition starts Cheip OS from the userdata partition.",
+        "it": "Sostituisce Android. lk2nd nella partizione boot avvia Cheip OS dalla partizione userdata."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy S4 GT-I9505 (Snapdragon). Not the GT-I9500 (Exynos)",
+          "TWRP recovery already installed (any S4 with a custom ROM has it)",
+          "A USB data cable and adb on the computer",
+          "A backup: everything on the phone is erased"
+        ],
+        "it": [
+          "Galaxy S4 GT-I9505 (Snapdragon). Non il GT-I9500 (Exynos)",
+          "Recovery TWRP già installata (ce l'ha ogni S4 con una ROM custom)",
+          "Un cavo USB dati e adb sul computer",
+          "Un backup: tutto quello che c'è sul telefono viene cancellato"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start TWRP and back up the phone",
+            "it": "Avvia TWRP e fai il backup"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Up + Home + Power until TWRP appears. Copy the efs, modemst1 and modemst2 partitions to the computer: they hold the IMEI.",
+            "it": "A telefono spento, tieni premuti Volume Su + Home + Accensione finché compare TWRP. Copia sul computer le partizioni efs, modemst1 e modemst2: contengono l'IMEI."
+          }
+        },
+        {
+          "title": {
+            "en": "Write lk2nd to the boot partition",
+            "it": "Scrivi lk2nd nella partizione boot"
+          },
+          "body": {
+            "en": "adb push lk2nd.img /tmp/ and then adb shell dd if=/tmp/lk2nd.img of=/dev/block/platform/msm_sdcc.1/by-name/boot. Or in TWRP: Install, Install Image, lk2nd.img, Boot.",
+            "it": "adb push lk2nd.img /tmp/ e poi adb shell dd if=/tmp/lk2nd.img of=/dev/block/platform/msm_sdcc.1/by-name/boot. Oppure in TWRP: Install, Install Image, lk2nd.img, Boot."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to userdata",
+            "it": "Scrivi Cheip OS in userdata"
+          },
+          "body": {
+            "en": "Still in TWRP: cat samsung-jflte.img | adb shell -T \"dd of=/dev/block/platform/msm_sdcc.1/by-name/userdata bs=4M\". About two minutes. Then adb reboot.",
+            "it": "Sempre in TWRP: cat samsung-jflte.img | adb shell -T \"dd of=/dev/block/platform/msm_sdcc.1/by-name/userdata bs=4M\". Circa due minuti. Poi adb reboot."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Start TWRP (Volume Up + Home + Power) and restore your backup or install an Android ROM.",
+        "it": "Avvia TWRP (Volume Su + Home + Accensione) e ripristina il backup o installa una ROM Android."
+      }
+    }
+  }
+}

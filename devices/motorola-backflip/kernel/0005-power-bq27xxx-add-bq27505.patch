@@ -1,0 +1,117 @@
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+index b6110940f..33bbffb2c 100644
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -215,6 +215,35 @@ static u8
+ 		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
+ 		BQ27XXX_DM_REG_ROWS,
+ 	},
++
++	/*
++	 * bq27505 (Motorola Backflip): the bq2750x command family with
++	 * time-to-full live at 0x18 but NO cycle counter (the stock data
++	 * memory map jumps 0x28 SOH -> 0x2c SOC; reading 0x2a yields
++	 * "error reading cycle count total" spam). Register map verified
++	 * against the on-device reads, 2026-12-06.
++	 */
++	bq27505_regs[BQ27XXX_REG_MAX] = {
++		[BQ27XXX_REG_CTRL] = 0x00,
++		[BQ27XXX_REG_TEMP] = 0x06,
++		[BQ27XXX_REG_INT_TEMP] = 0x28,
++		[BQ27XXX_REG_VOLT] = 0x08,
++		[BQ27XXX_REG_AI] = 0x14,
++		[BQ27XXX_REG_FLAGS] = 0x0a,
++		[BQ27XXX_REG_TTE] = 0x16,
++		[BQ27XXX_REG_TTF] = 0x18,
++		[BQ27XXX_REG_TTES] = 0x1a,
++		[BQ27XXX_REG_TTECP] = INVALID_REG_ADDR,
++		[BQ27XXX_REG_NAC] = 0x0c,
++		[BQ27XXX_REG_RC] = 0x10,
++		[BQ27XXX_REG_FCC] = 0x12,
++		[BQ27XXX_REG_CYCT] = INVALID_REG_ADDR,
++		[BQ27XXX_REG_AE] = INVALID_REG_ADDR,
++		[BQ27XXX_REG_SOC] = 0x2c,
++		[BQ27XXX_REG_DCAP] = 0x3c,
++		[BQ27XXX_REG_AP] = INVALID_REG_ADDR,
++		BQ27XXX_DM_REG_ROWS,
++	},
+ #define bq2751x_regs bq27510g3_regs
+ #define bq2752x_regs bq27510g3_regs
+ 	bq27500_regs[BQ27XXX_REG_MAX] = {
+@@ -617,6 +646,25 @@ static enum power_supply_property bq27010_props[] = {
+ };
+ 
+ #define bq2750x_props bq27510g3_props
++/* bq27505: bq27510g3 set without CYCLE_COUNT (no such counter), with
++ * TIME_TO_FULL_NOW (data memory 0x18, unlike the bq2750x alias) */
++static enum power_supply_property bq27505_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
++	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_MANUFACTURER,
++};
+ #define bq2751x_props bq27510g3_props
+ #define bq2752x_props bq27510g3_props
+ 
+@@ -923,6 +971,7 @@ enum bq27xxx_dm_reg_id {
+ #define bq27000_dm_regs NULL
+ #define bq27010_dm_regs NULL
+ #define bq2750x_dm_regs NULL
++#define bq27505_dm_regs NULL
+ #define bq2751x_dm_regs NULL
+ #define bq2752x_dm_regs NULL
+ 
+@@ -1041,6 +1090,7 @@ static struct {
+ 	[BQ2751X]   = BQ27XXX_DATA(bq2751x,   0         , BQ27XXX_O_OTDC),
+ 	[BQ2752X]   = BQ27XXX_DATA(bq2752x,   0         , BQ27XXX_O_OTDC),
+ 	[BQ27500]   = BQ27XXX_DATA(bq27500,   0x04143672, BQ27XXX_O_OTDC),
++	[BQ27505]   = BQ27XXX_DATA(bq27505,   0         , BQ27XXX_O_OTDC),
+ 	[BQ27510G1] = BQ27XXX_DATA(bq27510g1, 0         , BQ27XXX_O_OTDC),
+ 	[BQ27510G2] = BQ27XXX_DATA(bq27510g2, 0         , BQ27XXX_O_OTDC),
+ 	[BQ27510G3] = BQ27XXX_DATA(bq27510g3, 0         , BQ27XXX_O_OTDC),
+diff --git a/drivers/power/supply/bq27xxx_battery_i2c.c b/drivers/power/supply/bq27xxx_battery_i2c.c
+index bd1d5d046..3de0347af 100644
+--- a/drivers/power/supply/bq27xxx_battery_i2c.c
++++ b/drivers/power/supply/bq27xxx_battery_i2c.c
+@@ -228,6 +228,10 @@ static const struct i2c_device_id bq27xxx_i2c_id_table[] = {
+ 	{ .name = "bq27200", .driver_data = BQ27000 },
+ 	{ .name = "bq27210", .driver_data = BQ27010 },
+ 	{ .name = "bq27500", .driver_data = BQ2750X },
++	/* bq27505: same legacy-command family as bq27500 (Motorola
++	 * Backflip fuel gauge; register map verified against the stock map)
++	 */
++	{ .name = "bq27505", .driver_data = BQ27505 },
+ 	{ .name = "bq27510", .driver_data = BQ2751X },
+ 	{ .name = "bq27520", .driver_data = BQ2752X },
+ 	{ .name = "bq27500-1", .driver_data = BQ27500 },
+@@ -267,6 +271,7 @@ static const struct of_device_id bq27xxx_battery_i2c_of_match_table[] = {
+ 	{ .compatible = "ti,bq27200" },
+ 	{ .compatible = "ti,bq27210" },
+ 	{ .compatible = "ti,bq27500" },
++	{ .compatible = "ti,bq27505", .data = BQ27505 },
+ 	{ .compatible = "ti,bq27510" },
+ 	{ .compatible = "ti,bq27520" },
+ 	{ .compatible = "ti,bq27500-1" },
+diff --git a/include/linux/power/bq27xxx_battery.h b/include/linux/power/bq27xxx_battery.h
+index 731ea837a..66323c7ca 100644
+--- a/include/linux/power/bq27xxx_battery.h
++++ b/include/linux/power/bq27xxx_battery.h
+@@ -11,6 +11,7 @@ enum bq27xxx_chip {
+ 	BQ2751X, /* bq27510, bq27520 deprecated alias */
+ 	BQ2752X,
+ 	BQ27500, /* bq27500/1 */
++	BQ27505, /* bq27505: bq2750x commands, no cycle counter */
+ 	BQ27510G1, /* bq27510G1 */
+ 	BQ27510G2, /* bq27510G2 */
+ 	BQ27510G3, /* bq27510G3 */

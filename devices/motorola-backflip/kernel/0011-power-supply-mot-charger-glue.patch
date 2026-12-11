@@ -1,0 +1,380 @@
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index ee7dc5f26..f7709c7dc 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -208,6 +208,14 @@ config BATTERY_PMU
+ 	  Say Y here to expose battery information on Apple machines
+ 	  through the generic battery class.
+ 
++config BATTERY_QCOM_PCOM
++	tristate "Qualcomm MSM7x01 battery status over proc_comm"
++	depends on QCOM_MSM_PROC_COMM
++	help
++	  Battery level, voltage and charging status of the Qualcomm
++	  MSM7200 and MSM7201A as far as the modem reports them through
++	  proc_comm.
++
+ config BATTERY_QCOM_BATTMGR
+ 	tristate "Qualcomm PMIC GLINK battery manager support"
+ 	depends on QCOM_PMIC_GLINK
+@@ -580,6 +588,35 @@ config CHARGER_GPIO
+ 	  This driver can be build as a module. If so, the module will be
+ 	  called gpio-charger.
+ 
++config CHARGER_HTC_DREAM
++	tristate "HTC Dream charger control"
++	depends on GPIOLIB && OF
++	depends on GPIO_HTC_DREAM_CPLD || COMPILE_TEST
++	help
++	  Switches the HTC Dream's charger (enable and fast/slow current,
++	  two CPLD lines) and ends every charging session after a time
++	  limit, since without the modem's battery reports nothing else
++	  can tell when the battery is full.
++
++config CHARGER_MOT
++	tristate "Motorola MSM7x01 modem-owned charger glue"
++	depends on OF && RPMSG_QCOM_SMD_RPCROUTER
++	help
++	  On the Motorola MSM7x01 phones (Backflip/motus) the PM7500
++	  charger is run by the modem.  This driver exposes the "charger"
++	  power supply that the HTC battery RPC driver switches, and
++	  translates those decisions into the charger RPC notifications
++	  (cable type and allowed input current) the modem needs.
++
++config BATTERY_HTC_RPC
++	tristate "HTC battery over ONCRPC"
++	depends on RPMSG_QCOM_SMD_RPCROUTER && OF
++	help
++	  Battery level, voltage and temperature from the modem of older
++	  HTC phones (HTC Dream), which also reports the USB/AC cable and
++	  tells this driver when to switch the charger (passed on to the
++	  "charger" power supply).
++
+ config CHARGER_MANAGER
+ 	tristate "Battery charger manager for multiple chargers"
+ 	depends on REGULATOR
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..b16f8966a 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -37,6 +37,7 @@ obj-$(CONFIG_BATTERY_HUAWEI_GAOKUN)	+= huawei-gaokun-battery.o
+ obj-$(CONFIG_BATTERY_LEGO_EV3)	+= lego_ev3_battery.o
+ obj-$(CONFIG_BATTERY_LENOVO_YOGA_C630) += lenovo_yoga_c630_battery.o
+ obj-$(CONFIG_BATTERY_PMU)	+= pmu_battery.o
++obj-$(CONFIG_BATTERY_QCOM_PCOM)	+= qcom-pcom-battery.o
+ obj-$(CONFIG_BATTERY_QCOM_BATTMGR)	+= qcom_battmgr.o
+ obj-$(CONFIG_BATTERY_OLPC)	+= olpc_battery.o
+ obj-$(CONFIG_BATTERY_SAMSUNG_SDI)	+= samsung-sdi-battery.o
+@@ -79,6 +80,9 @@ obj-$(CONFIG_CHARGER_TWL6030)	+= twl6030_charger.o
+ obj-$(CONFIG_CHARGER_LP8727)	+= lp8727_charger.o
+ obj-$(CONFIG_CHARGER_LP8788)	+= lp8788-charger.o
+ obj-$(CONFIG_CHARGER_GPIO)	+= gpio-charger.o
++obj-$(CONFIG_CHARGER_HTC_DREAM)	+= htc-dream-charger.o
++obj-$(CONFIG_CHARGER_MOT)		+= mot-charger.o
++obj-$(CONFIG_BATTERY_HTC_RPC)	+= htc-rpc-battery.o
+ obj-$(CONFIG_CHARGER_MANAGER)	+= charger-manager.o
+ obj-$(CONFIG_CHARGER_LT3651)	+= lt3651-charger.o
+ obj-$(CONFIG_CHARGER_LTC4162L)	+= ltc4162-l-charger.o
+diff --git a/drivers/power/supply/mot-charger.c b/drivers/power/supply/mot-charger.c
+new file mode 100644
+index 000000000..69978f3d8
+--- /dev/null
++++ b/drivers/power/supply/mot-charger.c
+@@ -0,0 +1,297 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Motorola MSM7x01 ("motus") charger control
++ *
++ * The PM7500 charger lives behind the modem: Linux cannot switch it,
++ * and the modem does not even notice a cable on its own - it only
++ * starts charging after the applications processor announces the cable
++ * through the charger RPC service, prog 0x3000001a (the Backflip modem
++ * advertises version 0x00010002, so connect with ONCRPC_VERS_ANY):
++ *
++ *   7  usb_charger_connected(u32 type: 0 = host PC, 2 = wall)
++ *   8  usb_charger_disconnected
++ *   9  usb_i_is_available(u32 mA)
++ *  10  usb_i_is_not_available
++ *
++ * Without 7/9 the battery gauge measured -191 mA while sitting on a PC
++ * USB port; with it the same setup charges at +293 mA.
++ *
++ * The cable kind cannot be read from the modem, so init decides it and
++ * writes the "cable" attribute:
++ *   usb  - host PC (the gadget enumerated, usb0 exists): 500 mA
++ *   wall - VBUS but no enumeration (UDC attached/powered): 1500 mA
++ *   none - no cable: disconnect
++ * The writes are idempotent; the driver only talks to the modem when
++ * the state actually changes.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++
++#include <linux/soc/qcom/smd-rpcrouter.h>
++
++#define CHG_RPC_PROG		0x3000001a
++
++#define CHG_USB_CONNECTED	7
++#define CHG_USB_DISCONNECTED	8
++#define CHG_USB_I_AVAILABLE	9
++#define CHG_USB_I_NOT_AVAILABLE	10
++
++#define CHG_TYPE_PC		0
++#define CHG_TYPE_WALL		2
++#define CHG_PC_MA		500
++#define CHG_WALL_MA		1500
++
++enum mot_chg_state {
++	MOT_CHG_NONE,
++	MOT_CHG_USB,
++	MOT_CHG_WALL,
++};
++
++struct mot_charger {
++	struct device *dev;
++	struct power_supply *psy;
++	struct oncrpc_client *rpc;
++	struct mutex lock;		/* rpc + state */
++	struct delayed_work refresh;
++	enum mot_chg_state state;
++};
++
++static int mot_chg_connect(struct mot_charger *ch)
++{
++	if (ch->rpc && !IS_ERR(ch->rpc))
++		return 0;
++
++	ch->rpc = oncrpc_connect(CHG_RPC_PROG, ONCRPC_VERS_ANY, 5 * HZ);
++	if (IS_ERR(ch->rpc)) {
++		ch->rpc = NULL;
++		return -ENODEV;
++	}
++	dev_info(ch->dev, "charger rpc connected (version %#x)\n",
++		 oncrpc_client_vers(ch->rpc));
++	return 0;
++}
++
++static int mot_chg_send(struct mot_charger *ch, u32 proc, u32 arg, bool has_arg)
++{
++	__be32 data = cpu_to_be32(arg);
++	__be32 res[4] = { 0 };
++	int ret;
++
++	ret = oncrpc_call(ch->rpc, proc, has_arg ? &data : NULL,
++			  has_arg ? sizeof(data) : 0, res, sizeof(res), 5 * HZ);
++	if (ret < 0)
++		dev_warn(ch->dev, "charger rpc proc %u failed: %d\n", proc, ret);
++	return ret < 0 ? ret : 0;
++}
++
++/* call with ch->lock held */
++static int mot_chg_send_state(struct mot_charger *ch,
++			      enum mot_chg_state state)
++{
++	int ret = 0;
++
++	switch (state) {
++	case MOT_CHG_USB:
++		ret = mot_chg_send(ch, CHG_USB_CONNECTED, CHG_TYPE_PC, true);
++		if (!ret)
++			ret = mot_chg_send(ch, CHG_USB_I_AVAILABLE, CHG_PC_MA,
++					   true);
++		break;
++	case MOT_CHG_WALL:
++		ret = mot_chg_send(ch, CHG_USB_CONNECTED, CHG_TYPE_WALL, true);
++		if (!ret)
++			ret = mot_chg_send(ch, CHG_USB_I_AVAILABLE, CHG_WALL_MA,
++					   true);
++		break;
++	case MOT_CHG_NONE:
++	default:
++		mot_chg_send(ch, CHG_USB_I_NOT_AVAILABLE, 0, false);
++		ret = mot_chg_send(ch, CHG_USB_DISCONNECTED, 0, false);
++		break;
++	}
++	return ret;
++}
++
++/* call with ch->lock held */
++static int mot_chg_apply(struct mot_charger *ch, enum mot_chg_state state)
++{
++	int ret;
++
++	if (state == ch->state)
++		return 0;
++	if (mot_chg_connect(ch))
++		return -ENODEV;
++
++	ret = mot_chg_send_state(ch, state);
++	if (ret)
++		return ret;
++
++	ch->state = state;
++	dev_info(ch->dev, "charger state -> %s (%d mA)\n",
++		 state == MOT_CHG_WALL ? "wall" : state == MOT_CHG_USB ?
++		 "usb" : "off",
++		 state == MOT_CHG_WALL ? CHG_WALL_MA :
++		 state == MOT_CHG_USB ? CHG_PC_MA : 0);
++	if (state != MOT_CHG_NONE)
++		schedule_delayed_work(&ch->refresh, 30 * HZ);
++	else
++		cancel_delayed_work(&ch->refresh);
++	if (ch->psy)
++		power_supply_changed(ch->psy);
++	return 0;
++}
++
++/*
++ * The modem can take a while to bring its charger state machine up; an
++ * early connect is accepted but does not charge.  Re-assert the current
++ * state every 30 s until the cable goes away - the calls are idempotent
++ * and this is what the vendor battery driver does with the modem's
++ * charge command too.
++ */
++static void mot_chg_refresh(struct work_struct *work)
++{
++	struct mot_charger *ch =
++		container_of(to_delayed_work(work), struct mot_charger, refresh);
++
++	mutex_lock(&ch->lock);
++	if (ch->state != MOT_CHG_NONE &&
++	    !mot_chg_send_state(ch, ch->state))
++		schedule_delayed_work(&ch->refresh, 30 * HZ);
++	mutex_unlock(&ch->lock);
++}
++
++static int mot_chg_get_property(struct power_supply *psy,
++				enum power_supply_property psp,
++				union power_supply_propval *val)
++{
++	struct mot_charger *ch = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		val->intval = ch->state == MOT_CHG_WALL ?
++			POWER_SUPPLY_CHARGE_TYPE_FAST :
++			ch->state == MOT_CHG_USB ?
++			POWER_SUPPLY_CHARGE_TYPE_TRICKLE :
++			POWER_SUPPLY_CHARGE_TYPE_NONE;
++		break;
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = ch->state != MOT_CHG_NONE;
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static const enum power_supply_property mot_chg_props[] = {
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_ONLINE,
++};
++
++static const struct power_supply_desc mot_chg_desc = {
++	.name = "charger",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = mot_chg_props,
++	.num_properties = ARRAY_SIZE(mot_chg_props),
++	.get_property = mot_chg_get_property,
++};
++
++static ssize_t cable_show(struct device *dev, struct device_attribute *attr,
++			  char *buf)
++{
++	struct mot_charger *ch = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%s\n", ch->state == MOT_CHG_WALL ? "wall" :
++			 ch->state == MOT_CHG_USB ? "usb" : "none");
++}
++
++static ssize_t cable_store(struct device *dev, struct device_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct mot_charger *ch = dev_get_drvdata(dev);
++	enum mot_chg_state state;
++	int ret;
++
++	if (sysfs_streq(buf, "usb"))
++		state = MOT_CHG_USB;
++	else if (sysfs_streq(buf, "wall"))
++		state = MOT_CHG_WALL;
++	else if (sysfs_streq(buf, "none"))
++		state = MOT_CHG_NONE;
++	else
++		return -EINVAL;
++
++	mutex_lock(&ch->lock);
++	ret = mot_chg_apply(ch, state);
++	mutex_unlock(&ch->lock);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(cable);
++
++static struct attribute *mot_chg_attrs[] = {
++	&dev_attr_cable.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(mot_chg);
++
++static int mot_chg_probe(struct platform_device *pdev)
++{
++	struct mot_charger *ch;
++	struct power_supply_config cfg = { };
++
++	ch = devm_kzalloc(&pdev->dev, sizeof(*ch), GFP_KERNEL);
++	if (!ch)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, ch);
++	ch->dev = &pdev->dev;
++	mutex_init(&ch->lock);
++	INIT_DELAYED_WORK(&ch->refresh, mot_chg_refresh);
++	ch->state = MOT_CHG_NONE;
++
++	cfg.drv_data = ch;
++	cfg.fwnode = dev_fwnode(&pdev->dev);
++	ch->psy = devm_power_supply_register(&pdev->dev, &mot_chg_desc, &cfg);
++	if (IS_ERR(ch->psy))
++		return dev_err_probe(&pdev->dev, PTR_ERR(ch->psy),
++				     "cannot register charger supply\n");
++
++	dev_info(ch->dev, "motus charger ready\n");
++	return 0;
++}
++
++static void mot_chg_remove(struct platform_device *pdev)
++{
++	struct mot_charger *ch = platform_get_drvdata(pdev);
++
++	mutex_lock(&ch->lock);
++	if (ch->state != MOT_CHG_NONE)
++		mot_chg_apply(ch, MOT_CHG_NONE);
++	mutex_unlock(&ch->lock);
++	if (ch->rpc && !IS_ERR(ch->rpc))
++		oncrpc_close(ch->rpc);
++}
++
++static const struct of_device_id mot_chg_of_match[] = {
++	{ .compatible = "motorola,msm7x01-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mot_chg_of_match);
++
++static struct platform_driver mot_chg_driver = {
++	.probe = mot_chg_probe,
++	.remove = mot_chg_remove,
++	.driver = {
++		.name = "motus-charger",
++		.of_match_table = mot_chg_of_match,
++		.dev_groups = mot_chg_groups,
++	},
++};
++module_platform_driver(mot_chg_driver);
++
++MODULE_DESCRIPTION("Motorola MSM7x01 modem charger control");
++MODULE_LICENSE("GPL");

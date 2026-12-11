@@ -8,17 +8,17 @@
   "works": [
     "display",
     "keyboard",
-    "usb"
-  ],
-  "missing": [
-    "touch",
-    "rotation",
-    "compass",
-    "proximity",
-    "ambient-light",
+    "usb",
     "battery",
     "backlight",
-    "wifi",
+    "compass",
+    "touch",
+    "proximity",
+    "wifi"
+  ],
+  "missing": [
+    "rotation",
+    "ambient-light",
     "bluetooth",
     "modem",
     "audio",

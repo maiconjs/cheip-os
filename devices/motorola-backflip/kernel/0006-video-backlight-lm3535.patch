@@ -1,0 +1,653 @@
+diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
+index dbf4ca23a..572a29559 100644
+--- a/drivers/video/backlight/Kconfig
++++ b/drivers/video/backlight/Kconfig
+@@ -226,6 +226,18 @@ config BACKLIGHT_LM3533
+ 	  the ambient-light-sensor interface. The chip supports 256 brightness
+ 	  levels.
+ 
++config BACKLIGHT_LM3535
++	tristate "Backlight Driver for LM3535"
++	depends on I2C
++	help
++	  Say Y here to enable the backlight driver for the TI LM3535
++	  ALS-sensing LED driver used as panel backlight on Motorola
++	  "motus" family phones (Backflip MB300 and friends). It is NOT
++	  register-compatible with the LM3533 above.
++
++	  Supports the hardware ramp and the 5-zone ambient light
++	  calibration; the ALS zone is exported as a device attribute.
++
+ config BACKLIGHT_LOCOMO
+ 	tristate "Sharp LOCOMO LCD/Backlight Driver"
+ 	depends on SHARP_LOCOMO
+diff --git a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+index 34469711c..cb3bea47e 100644
+--- a/drivers/video/backlight/Makefile
++++ b/drivers/video/backlight/Makefile
+@@ -41,6 +41,7 @@ obj-$(CONFIG_BACKLIGHT_KTD2801)		+= ktd2801-backlight.o
+ obj-$(CONFIG_BACKLIGHT_KTZ8866)		+= ktz8866.o
+ obj-$(CONFIG_BACKLIGHT_LM3509)		+= lm3509_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3533)		+= lm3533_bl.o
++obj-$(CONFIG_BACKLIGHT_LM3535)		+= lm3535_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3630A)		+= lm3630a_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3639)		+= lm3639_bl.o
+ obj-$(CONFIG_BACKLIGHT_LOCOMO)		+= locomolcd.o
+diff --git a/drivers/video/backlight/lm3535_bl.c b/drivers/video/backlight/lm3535_bl.c
+new file mode 100644
+index 000000000..8de8b2c6e
+--- /dev/null
++++ b/drivers/video/backlight/lm3535_bl.c
+@@ -0,0 +1,612 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Backlight driver for the TI LM3535 ALS-sensing LED driver.
++ *
++ * Hardware facts and all calibration values come from the Motorola
++ * vendor 2.6.29 kernel (drivers/leds/leds-lm3535.c, GPL-2.0) shipped
++ * for the "motus" (Backflip) phone; the register comments in it match
++ * the LM3535 datasheet and are reproduced where needed. Verified on
++ * the MB300 on i2c bus 0 at 0x38, interrupt (open-drain, asserted low
++ * on zone change, cleared by a read of 0x40) on TLMM gpio 31.
++ *
++ * The chip drives three LED banks plus an ambient-light sensor that
++ * needs an external resistor (code in 0x51); ALS readings are bucketed
++ * into 5 zones by 4 boundary registers (0x60-0x63), and UI brightness
++ * levels pass through a per-zone cubic calibration curve (motus factory
++ * calibration built in, zb/resistor overridable from the device tree).
++ *
++ * Deliberate deviations from the vendor driver:
++ * - one backlight device instead of two led-class twins (the "nr"
++ *   no-ramp clone); hardware ramp always targets the vendor's 200 ms;
++ * - no /dev/als misc device, no ESD polling, no "TCMD suspend"
++ *   half-brightness hack; the ALS zone and an als_enable knob are
++ *   readable/writable as device attributes instead;
++ * - probe never writes brightness 0: U-Boot leaves the panel lit, and
++ *   taking that away before userspace is up would black the console.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++#define LM3535_ENABLE_REG		0x10	/* 0x3F = A + D53 + D62 on */
++#define LM3535_CONFIG_REG		0x20
++#define LM3535_OPTIONS_REG		0x30
++#define LM3535_ALS_REG			0x40	/* status: flag + zone */
++#define LM3535_ALS_CTRL_REG		0x50	/* revision / averaging */
++#define LM3535_ALS_RESISTOR_REG		0x51
++#define LM3535_BRIGHTNESS_CTRL_REG_A	0xA0	/* bank A = panel LEDs */
++#define LM3535_ALS_ZB0_REG		0x60	/* zone boundaries 0..3 */
++#define LM3535_TRIM_REG			0xD0	/* revisions 2/3 */
++
++#define LM3535_TRIM_VALUE		0x68
++#define LM3535_ALS_FLAG_MASK		0x08
++#define LM3535_ALS_ZONE_MASK		0x07
++#define LM3535_NUM_ZONES		5	/* zones 0..4 */
++#define LM3535_ZB_REGS			4
++#define LM3535_CURVE_CELLS		4	/* cubic coefficients */
++#define LM3535_CURVE_DENOM		10000000UL
++#define LM3535_CONFIG_VALUE		0x4C	/* ALS on (final revisions) */
++#define LM3535_CONFIG_VALUE_NO_ALS	0x0C
++#define LM3535_CONFIG_ALSF		0x80	/* INT pin, not D1B */
++#define LM3535_CONFIG_PWMEN		0x01
++#define LM3535_AVERAGING		0x50	/* 1600 ms, rev > 1 */
++#define LM3535_AVERAGING_FIRST		0x80	/* short, during config */
++#define LM3535_ALS_SLEEP_MS		300	/* chip needs >= 300 ms */
++#define LM3535_BRIGHTNESS_MAX		0xFF
++#define LM3535_RAMP_TARGET_US		200000
++#define LM3535_NO_ZONE			5
++
++struct lm3535_data {
++	struct i2c_client *client;
++	struct backlight_device *bl;
++	struct mutex lock;		/* serializes chip access */
++	struct delayed_work als_work;
++	int revision;			/* 0..4, from ALS_CTRL read */
++	unsigned int nramp;
++	const unsigned int *ramp;
++	unsigned int als_zone;		/* 0..4; LM3535_NO_ZONE = open */
++	bool als_active;
++	bool have_irq;
++	bool enabled;
++	unsigned int current_val;	/* last bank-A register written */
++	unsigned int zb[LM3535_ZB_REGS];
++	unsigned int resistor;
++	long curve[LM3535_NUM_ZONES][LM3535_CURVE_CELLS];
++	unsigned int dim[LM3535_NUM_ZONES];
++};
++
++/* vendor byte layouts per revision (bitfield order kept verbatim) */
++struct lm3535_options_r1 {
++	int rs : 2;
++	int gt : 2;
++	int rev : 2;
++};
++
++struct lm3535_options_r2 {
++	int rs_down : 2;
++	int rs_up : 2;
++	int gt : 2;
++};
++
++struct lm3535_options_r3 {
++	int rs_down : 3;
++	int rs_up : 3;
++	int gt : 2;
++};
++
++static const unsigned int lm3535_ramp_r1[] = { 51, 13000, 26000, 52000 };
++static const unsigned int lm3535_ramp_r2[] = { 6, 6000, 12000, 24000 };
++static const unsigned int lm3535_ramp_r3[] = {
++	6, 770, 1500, 3000, 6000, 12000, 25000, 50000 };
++
++/*
++ * Motorola "motus" factory calibration (identical curves for the
++ * interim and final TPO displays on this board): cubic coefficients per
++ * zone (divided by LM3535_CURVE_DENOM), zone boundaries, resistor code
++ * and the level-1 dim register values. Source: als_z*_motus,
++ * motus_als_zb, resistor_value and dim_values in the vendor tree.
++ */
++static const struct {
++	unsigned int zb[LM3535_ZB_REGS];
++	unsigned int resistor;
++	long curve[LM3535_NUM_ZONES][LM3535_CURVE_CELLS];
++	unsigned int dim[LM3535_NUM_ZONES];
++} lm3535_motus_defaults = {
++	.zb = { 0x02, 0xCC, 0xEE, 0xEF },
++	.resistor = 0x20,
++	.curve = {
++		{ -48, 22225, -616209, 587754883 },
++		{ 24, -14596, 3987380, 659307205 },
++		{ 0, -5700, 2553000, 953424200 },
++		{ 0, -5700, 2553000, 953424200 },
++		{ 0, -5700, 2553000, 953424200 },
++	},
++	.dim = { 0x2E, 0x30, 0x50, 0x50, 0x50 },
++};
++
++static int lm3535_write(void *data, unsigned int reg, u8 value)
++{
++	struct i2c_client *client = data;
++	u8 buf[2] = { reg, value };
++	int ret = i2c_master_send(client, buf, 2);
++
++	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int lm3535_read(void *data, unsigned int reg, u8 *value)
++{
++	struct i2c_client *client = data;
++	int ret = i2c_smbus_read_byte_data(client, reg);
++
++	if (ret < 0)
++		return ret;
++	*value = ret;
++	return 0;
++}
++
++static void lm3535_pack_options(struct lm3535_data *d, u8 *buf,
++			       unsigned int i)
++{
++	memset(buf, 0, 1);
++	switch (d->revision) {
++	case 0: {
++		struct lm3535_options_r1 *o = (void *)buf;
++
++		o->rs = i;
++		o->gt = 0x2;
++		o->rev = 0;
++		break;
++	}
++	case 1: {
++		struct lm3535_options_r2 *o = (void *)buf;
++
++		o->rs_down = i;
++		o->rs_up = i;
++		o->gt = 0;
++		break;
++	}
++	default: {
++		struct lm3535_options_r3 *o = (void *)buf;
++
++		o->rs_down = i;
++		o->rs_up = i;
++		o->gt = 0x02;
++		break;
++	}
++	}
++}
++
++/*
++ * Pick the ramp step whose total time best reaches the 200 ms target
++ * (vendor lm3535_set_ramp, same tie-break), write OPTIONS and return
++ * the resulting duration so callers can wait it out.
++ */
++static int lm3535_set_ramp(struct lm3535_data *d, unsigned int nsteps,
++			   unsigned int *total_time_us)
++{
++	unsigned int i;
++	u8 opt;
++
++	if (!nsteps) {
++		lm3535_pack_options(d, &opt, 0);
++		*total_time_us = 0;
++		return lm3535_write(d->client, LM3535_OPTIONS_REG, opt);
++	}
++
++	for (i = 0; i < d->nramp; i++)
++		if (nsteps * d->ramp[i] >= LM3535_RAMP_TARGET_US)
++			break;
++	if (i > 0 && i < d->nramp) {
++		unsigned int prev = nsteps * d->ramp[i - 1];
++		unsigned int cur = nsteps * d->ramp[i];
++
++		if (cur - LM3535_RAMP_TARGET_US >
++		    LM3535_RAMP_TARGET_US - prev)
++			i--;
++	} else if (i >= d->nramp) {
++		i = d->nramp - 1;
++	}
++
++	*total_time_us = nsteps * d->ramp[i];
++	lm3535_pack_options(d, &opt, i);
++	return lm3535_write(d->client, LM3535_OPTIONS_REG, opt);
++}
++
++/* per-zone cubic calibration curve: UI level 1..255 -> chip level */
++static u8 lm3535_convert_value(struct lm3535_data *d, unsigned int value,
++			       unsigned int zone)
++{
++	const long *c;
++	u64 res;
++
++	if (!value)
++		return 0;
++	if (zone >= LM3535_NUM_ZONES)
++		zone = LM3535_NUM_ZONES - 1;
++	if (value == 1)
++		return d->dim[zone];
++
++	c = d->curve[zone];
++	res = (u64)c[0] * value * value * value
++	    + (u64)c[1] * value * value
++	    + (u64)c[2] * value;
++	if (c[3] >= 0)
++		res += c[3];
++	else
++		res -= -c[3];
++	do_div(res, LM3535_CURVE_DENOM);
++	if (res > 0xFF)
++		res = 0xFF;
++	return res;
++}
++
++static int lm3535_chip_enable(struct lm3535_data *d, bool on)
++{
++	int ret;
++
++	ret = lm3535_write(d->client, LM3535_ENABLE_REG, on ? 0x3F : 0x00);
++	if (ret)
++		return ret;
++
++	if (on && (d->revision == 2 || d->revision == 3))
++		ret = lm3535_write(d->client, LM3535_TRIM_REG,
++				   LM3535_TRIM_VALUE);
++	d->enabled = on;
++	return ret;
++}
++
++/* write a UI brightness to bank A (the panel); caller holds d->lock */
++static int lm3535_apply(struct lm3535_data *d, unsigned int value)
++{
++	unsigned int total_time_us = 0, nsteps;
++	unsigned int zone = d->als_active ? d->als_zone : 0;
++	u8 reg_val;
++	int ret;
++
++	if (value && !d->enabled) {
++		ret = lm3535_chip_enable(d, true);
++		if (ret)
++			return ret;
++	}
++
++	reg_val = lm3535_convert_value(d, value, zone);
++	nsteps = abs((int)reg_val - (int)d->current_val);
++
++	ret = lm3535_set_ramp(d, nsteps, &total_time_us);
++	if (ret)
++		return ret;
++
++	ret = lm3535_write(d->client, LM3535_BRIGHTNESS_CTRL_REG_A, reg_val);
++	if (ret)
++		return ret;
++	d->current_val = reg_val;
++
++	if (!value) {
++		/* let the hardware ramp finish, then switch off */
++		if (total_time_us)
++			usleep_range(total_time_us, total_time_us + 5000);
++		return lm3535_chip_enable(d, false);
++	}
++	return 0;
++}
++
++static int lm3535_bl_update_status(struct backlight_device *bl)
++{
++	struct lm3535_data *d = bl_get_data(bl);
++	int value = bl->props.brightness;
++	int ret;
++
++	if (bl->props.state & (BL_CORE_SUSPENDED | BL_CORE_FBBLANK))
++		value = 0;
++
++	mutex_lock(&d->lock);
++	ret = lm3535_apply(d, value);
++	mutex_unlock(&d->lock);
++	return ret;
++}
++
++static const struct backlight_ops lm3535_bl_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status	= lm3535_bl_update_status,
++};
++
++/* ALS zone evaluation; also the interrupt-thread bottom half */
++static void lm3535_als_work_func(struct work_struct *work)
++{
++	struct lm3535_data *d =
++		container_of(to_delayed_work(work), struct lm3535_data,
++			     als_work);
++	u8 reg;
++	unsigned int old_zone, zone;
++	int ret;
++
++	mutex_lock(&d->lock);
++
++	ret = lm3535_read(d->client, LM3535_ALS_REG, &reg);
++	if (ret) {
++		d->als_active = false;
++		lm3535_write(d->client, LM3535_CONFIG_REG,
++			     LM3535_CONFIG_VALUE_NO_ALS);
++		goto out;
++	}
++
++	if (!(reg & LM3535_ALS_FLAG_MASK))
++		goto out;
++
++	zone = reg & LM3535_ALS_ZONE_MASK;
++	if (zone >= LM3535_NUM_ZONES)
++		zone = LM3535_NUM_ZONES - 1;
++	old_zone = d->als_zone;
++	d->als_zone = zone;
++
++	/*
++	 * Vendor rule: the PWM path only matters across the dark/dim to
++	 * bright boundary (zone 2).
++	 */
++	if (old_zone < 2 && zone >= 2)
++		lm3535_write(d->client, LM3535_CONFIG_REG,
++			     LM3535_CONFIG_VALUE | LM3535_CONFIG_ALSF);
++	else if (old_zone >= 2 && zone < 2)
++		lm3535_write(d->client, LM3535_CONFIG_REG,
++			     LM3535_CONFIG_VALUE | LM3535_CONFIG_ALSF |
++			     LM3535_CONFIG_PWMEN);
++
++	/* raise the ceiling when it got brighter; never fight the user */
++	if (zone > old_zone)
++		lm3535_apply(d, d->bl->props.brightness);
++
++	/* re-arm the long integration period */
++	lm3535_write(d->client, LM3535_ALS_CTRL_REG, LM3535_AVERAGING);
++
++out:
++	mutex_unlock(&d->lock);
++	if (d->have_irq)
++		enable_irq(d->client->irq);
++}
++
++static irqreturn_t lm3535_irq(int irq, void *data)
++{
++	struct lm3535_data *d = data;
++
++	disable_irq_nosync(irq);
++	schedule_delayed_work(&d->als_work, msecs_to_jiffies(10));
++	return IRQ_HANDLED;
++}
++
++/*
++ * ALS knobs, replacing the vendor's /dev/als misc ioctls:
++ *   als_zone     RO, current zone (5 = open loop)
++ *   als_enable   RW, closed-loop ALS on/off
++ */
++static ssize_t als_zone_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct lm3535_data *d = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n",
++			  d->als_active ? d->als_zone : LM3535_NO_ZONE);
++}
++static DEVICE_ATTR_RO(als_zone);
++
++static ssize_t als_enable_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct lm3535_data *d = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", d->als_active);
++}
++
++static ssize_t als_enable_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct lm3535_data *d = dev_get_drvdata(dev);
++	bool enable;
++	int ret;
++
++	ret = kstrtobool(buf, &enable);
++	if (ret)
++		return ret;
++
++	mutex_lock(&d->lock);
++	if (enable != d->als_active) {
++		d->als_active = enable;
++		if (enable) {
++			d->als_zone = LM3535_NO_ZONE;
++			lm3535_write(d->client, LM3535_CONFIG_REG,
++				     LM3535_CONFIG_VALUE |
++				     LM3535_CONFIG_ALSF);
++		} else {
++			lm3535_write(d->client, LM3535_CONFIG_REG,
++				     LM3535_CONFIG_VALUE_NO_ALS);
++		}
++		lm3535_apply(d, d->bl->props.brightness);
++	}
++	mutex_unlock(&d->lock);
++	return count;
++}
++static DEVICE_ATTR_RW(als_enable);
++
++static struct attribute *lm3535_attrs[] = {
++	&dev_attr_als_zone.attr,
++	&dev_attr_als_enable.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(lm3535);
++
++static int lm3535_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct lm3535_data *d;
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = LM3535_BRIGHTNESS_MAX,
++	};
++	u8 id, a;
++	int ret, i;
++
++	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
++	if (!d)
++		return -ENOMEM;
++
++	d->client = client;
++	mutex_init(&d->lock);
++	INIT_DELAYED_WORK(&d->als_work, lm3535_als_work_func);
++	i2c_set_clientdata(client, d);
++
++	d->als_zone = LM3535_NO_ZONE;
++	memcpy(d->zb, lm3535_motus_defaults.zb, sizeof(d->zb));
++	memcpy(d->curve, lm3535_motus_defaults.curve, sizeof(d->curve));
++	memcpy(d->dim, lm3535_motus_defaults.dim, sizeof(d->dim));
++	d->resistor = lm3535_motus_defaults.resistor;
++
++	/* optional board overrides (curves stay factory) */
++	i = of_property_count_u32_elems(dev->of_node,
++					"ti,als-zone-boundaries");
++	if (i == LM3535_ZB_REGS)
++		of_property_read_u32_array(dev->of_node,
++					   "ti,als-zone-boundaries",
++					   d->zb, LM3535_ZB_REGS);
++	of_property_read_u32(dev->of_node, "ti,als-resistor-code",
++			     &d->resistor);
++
++	/* identify the silicon the way the vendor setup() did */
++	ret = device_add_groups(dev, lm3535_groups);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot add ALS attributes\n");
++
++	ret = lm3535_read(client, LM3535_ALS_CTRL_REG, &id);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "chip not responding at 0x%02x\n",
++				     client->addr);
++
++	switch (id) {
++	case 0xFF: d->revision = 0; break;
++	case 0xF0: d->revision = 1; break;
++	case 0x02: d->revision = 2; break;
++	case 0x00: d->revision = 3; break;
++	case 0x01: d->revision = 4; break;
++	default:   d->revision = 4; break;
++	}
++
++	if (d->revision == 0) {
++		d->ramp = lm3535_ramp_r1;
++		d->nramp = ARRAY_SIZE(lm3535_ramp_r1);
++	} else if (d->revision == 1) {
++		d->ramp = lm3535_ramp_r2;
++		d->nramp = ARRAY_SIZE(lm3535_ramp_r2);
++	} else {
++		d->ramp = lm3535_ramp_r3;
++		d->nramp = ARRAY_SIZE(lm3535_ramp_r3);
++	}
++
++	dev_info(dev, "LM3535 revision %d (ALS_CTRL 0x%02x), resistor 0x%02x\n",
++		 d->revision + 1, id, d->resistor);
++
++	/* vendor configure() order, revisions with ALS hardware */
++	if (d->revision > 1) {
++		lm3535_write(client, LM3535_ALS_RESISTOR_REG,
++			     d->resistor);
++		for (i = 0; i < LM3535_ZB_REGS; i++)
++			lm3535_write(client, LM3535_ALS_ZB0_REG + i,
++				     d->zb[i]);
++		lm3535_write(client, LM3535_ALS_CTRL_REG,
++			     LM3535_AVERAGING_FIRST);
++	}
++
++	d->als_active = d->revision > 1;
++	lm3535_write(client, LM3535_CONFIG_REG,
++		     d->als_active ? (LM3535_CONFIG_VALUE |
++				      LM3535_CONFIG_ALSF)
++				   : LM3535_CONFIG_VALUE_NO_ALS);
++
++	if (d->revision > 1) {
++		msleep(LM3535_ALS_SLEEP_MS);
++
++		if (!lm3535_read(client, LM3535_ALS_REG, &id) &&
++		    (id & LM3535_ALS_FLAG_MASK)) {
++			d->als_zone = min_t(u8, id & LM3535_ALS_ZONE_MASK,
++					    LM3535_NUM_ZONES - 1);
++		} else {
++			d->als_active = false;
++			d->als_zone = LM3535_NO_ZONE;
++			lm3535_write(client, LM3535_CONFIG_REG,
++				     LM3535_CONFIG_VALUE_NO_ALS);
++		}
++		lm3535_write(client, LM3535_ALS_CTRL_REG, LM3535_AVERAGING);
++	}
++
++	/*
++	 * Adopt whatever the bootloader left: read the enable bit and
++	 * bank A level, back-compute nothing, just don't fight it.
++	 */
++	ret = lm3535_read(client, LM3535_BRIGHTNESS_CTRL_REG_A, &a);
++	if (!ret && a) {
++		d->enabled = true;
++		d->current_val = a;
++		props.brightness = LM3535_BRIGHTNESS_MAX / 2;
++	}
++
++	d->bl = devm_backlight_device_register(dev, "lm3535", dev, d,
++					       &lm3535_bl_ops, &props);
++	if (IS_ERR(d->bl))
++		return dev_err_probe(dev, PTR_ERR(d->bl),
++				     "backlight registration failed\n");
++
++	if (client->irq > 0) {
++		ret = devm_request_threaded_irq(dev, client->irq, NULL,
++						lm3535_irq,
++						IRQF_TRIGGER_FALLING |
++						IRQF_ONESHOT,
++						"lm3535-als", d);
++		if (ret)
++			dev_warn(dev,
++				 "ALS irq unavailable (%d), zone stays open-loop\n",
++				 ret);
++		else
++			d->have_irq = true;
++	}
++
++	return 0;
++}
++
++static void lm3535_remove(struct i2c_client *client)
++{
++	struct lm3535_data *d = i2c_get_clientdata(client);
++
++	cancel_delayed_work_sync(&d->als_work);
++	device_remove_groups(&client->dev, lm3535_groups);
++}
++
++static const struct of_device_id lm3535_of_match[] = {
++	{ .compatible = "ti,lm3535" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, lm3535_of_match);
++
++static const struct i2c_device_id lm3535_id[] = {
++	{ "lm3535", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, lm3535_id);
++
++static struct i2c_driver lm3535_driver = {
++	.driver = {
++		.name		= "lm3535",
++		.of_match_table	= lm3535_of_match,
++	},
++	.probe		= lm3535_probe,
++	.remove		= lm3535_remove,
++	.id_table	= lm3535_id,
++};
++module_i2c_driver(lm3535_driver);
++
++MODULE_DESCRIPTION("TI LM3535 backlight (panel) driver with ALS zones");
++MODULE_LICENSE("GPL");

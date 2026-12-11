@@ -1,0 +1,384 @@
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 9b9ae8ac3..df932dc64 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -1274,6 +1274,16 @@ config TOUCHSCREEN_SUN4I
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called sun4i-ts.
+ 
++config TOUCHSCREEN_SYNAPTICS_I2C_RMI
++	tristate "Synaptics pre-RMI4 I2C touchscreens"
++	depends on I2C
++	help
++	  Say Y here for Synaptics touchscreens that speak the paged RMI
++	  protocol older than RMI4, as found in the HTC Dream.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called synaptics_i2c_rmi.
++
+ config TOUCHSCREEN_SUR40
+ 	tristate "Samsung SUR40 (Surface 2.0/PixelSense) touchscreen"
+ 	depends on USB && MEDIA_USB_SUPPORT && HAS_DMA
+@@ -1390,6 +1400,18 @@ config TOUCHSCREEN_IQS7211
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called iqs7211.
+ 
++config TOUCHSCREEN_KEY08
++	tristate "Key08/Q5100 capacitive touchscreen (Motorola MSM7x01)"
++	depends on I2C
++	help
++	  Say Y here if you have a Key08 (Q51001211009AK08) capacitive
++	  touchscreen, used on the Motorola Backflip and other MSM7x01
++	  phones.  The chip runs its own firmware and reports a single
++	  pointer plus gestures over a 6-byte message protocol.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called key08.
++
+ config TOUCHSCREEN_ZINITIX
+ 	tristate "Zinitix touchscreen support"
+ 	depends on I2C
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+index bfd9de833..6f4fd4d2f 100644
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -84,6 +84,7 @@ obj-$(CONFIG_TOUCHSCREEN_ST1232)	+= st1232.o
+ obj-$(CONFIG_TOUCHSCREEN_STMFTS)	+= stmfts.o
+ obj-$(CONFIG_TOUCHSCREEN_STMPE)		+= stmpe-ts.o
+ obj-$(CONFIG_TOUCHSCREEN_SUN4I)		+= sun4i-ts.o
++obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_I2C_RMI)	+= synaptics_i2c_rmi.o
+ obj-$(CONFIG_TOUCHSCREEN_SUR40)		+= sur40.o
+ obj-$(CONFIG_TOUCHSCREEN_SURFACE3_SPI)	+= surface3_spi.o
+ obj-$(CONFIG_TOUCHSCREEN_TI_AM335X_TSC)	+= ti_am335x_tsc.o
+@@ -117,5 +118,6 @@ obj-$(CONFIG_TOUCHSCREEN_ROHM_BU21023)	+= rohm_bu21023.o
+ obj-$(CONFIG_TOUCHSCREEN_RASPBERRYPI_FW)	+= raspberrypi-ts.o
+ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
+ obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
++obj-$(CONFIG_TOUCHSCREEN_KEY08)		+= key08.o
+ obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
+ obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
+diff --git a/drivers/input/touchscreen/key08.c b/drivers/input/touchscreen/key08.c
+new file mode 100644
+index 000000000..b77153d7e
+--- /dev/null
++++ b/drivers/input/touchscreen/key08.c
+@@ -0,0 +1,319 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Touchscreen driver for the Key08/Q5100-family capacitive controller
++ * (Motorola MSM7x01 phones: Backflip "motus" panel at i2c 0x11).
++ *
++ * Protocol, register access and the coordinate transform are ported
++ * from the Motorola vendor kernel (drivers/input/touchscreen/key08.c,
++ * GPL-2.0). The chip runs its own firmware (address 0x11; 0x5f is its
++ * bootloader mode) and pushes 6-byte messages when the E1B/INT line
++ * asserts (level-low):
++ *
++ *   byte0: bits 7:4 = message code, bits 3:0 = finger present mask
++ *   byte1: bits 7:4 = pressure, bits 3:0 = finger status (down) mask
++ *   byte2: X low   byte3: X high (bits 1:0) | tool width (bits 7:4)
++ *   byte4: Y low   byte5: Y high (bits 1:0)
++ *
++ * Message codes: 0 KEY, 1 SLIDER, 2 OMEGA, 3 8-bit, 4 10-bit touch,
++ * 7 STATUS, 8 READ. Coordinates arrive transposed relative to the
++ * panel and inverted; the vendor transform is reproduced here and the
++ * result is scaled to the panel size.
++ *
++ * This is a single-pointer input device (like the vendor driver); the
++ * extra contact bits are consumed only to know when the leader is down.
++ * The rear "minipad" trackpad is a sibling chip (0x54) spoken to via
++ * the vendor minipad driver, not by this file.
++ *
++ * Calibration is one register write (0x03 = 1); the panel may be
++ * recalibrated through the "calibrate" device attribute.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++
++#define KEY08_MSG_LEN			6
++#define KEY08_MSG_CODE(b0)		(((b0) >> 4) & 7)
++#define KEY08_MSG_FINGERS(b0)		((b0) & 0x0f)
++#define KEY08_MSG_STATUS(b1)		((b1) & 0x0f)
++#define KEY08_MSG_PRESSURE(b1)		((b1) >> 4)
++
++#define KEY08_MSG_KEY			0x0
++#define KEY08_MSG_SLIDER		0x1
++#define KEY08_MSG_OMEGA			0x2
++#define KEY08_MSG_8BIT			0x3
++#define KEY08_MSG_10BIT			0x4
++#define KEY08_MSG_CODE_STATUS		0x7
++#define KEY08_MSG_READ			0x8
++
++#define KEY08_RAW_MAX			1023
++#define KEY08_REG_CALIBRATE		3
++
++/* register read command: {0x05, id, reg >> 2} */
++#define KEY08_CMD_READ_REG		0x05
++#define KEY08_READ_RETRIES		1000
++#define KEY08_MAX_MSGS			16
++
++struct key08_ts {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct gpio_desc *reset;
++	struct mutex lock;		/* serializes register access */
++	u32 max_x, max_y;		/* panel size */
++	u32 swap_xy:1;
++	u32 invert_x:1;
++	u32 invert_y:1;
++	bool touch_down;
++	u32 last_x, last_y;
++};
++
++static int irq_gpio = -1;
++module_param(irq_gpio, int, 0444);
++MODULE_PARM_DESC(irq_gpio, "global Linux GPIO number of the INT line (bring-up)");
++static int reset_gpio = -1;
++module_param(reset_gpio, int, 0444);
++MODULE_PARM_DESC(reset_gpio, "global Linux GPIO number of the reset line (bring-up)");
++static bool debug;
++module_param(debug, bool, 0644);
++MODULE_PARM_DESC(debug, "dump raw touch messages");
++
++static int key08_write_reg(struct key08_ts *ts, u8 reg, u8 value)
++{
++	u8 cmd[3] = { 0, reg >> 2, value };
++	int ret;
++
++	mutex_lock(&ts->lock);
++	ret = i2c_master_send(ts->client, cmd, 3);
++	usleep_range(3000, 4000);
++	mutex_unlock(&ts->lock);
++	return ret == 3 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int key08_calibrate(struct key08_ts *ts)
++{
++	return key08_write_reg(ts, KEY08_REG_CALIBRATE, 0x01);
++}
++
++static ssize_t calibrate_store(struct device *dev, struct device_attribute *a,
++			       const char *buf, size_t count)
++{
++	struct key08_ts *ts = dev_get_drvdata(dev);
++	int ret;
++
++	ret = key08_calibrate(ts);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_WO(calibrate);
++
++static struct attribute *key08_attrs[] = {
++	&dev_attr_calibrate.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(key08);
++
++/* one 10-bit touch message -> events (leader finger only) */
++static void key08_report(struct key08_ts *ts, const u8 *m)
++{
++	u32 fingers = KEY08_MSG_FINGERS(m[0]);
++	u32 status = KEY08_MSG_STATUS(m[1]);
++	u32 raw_x, raw_y, x, y;
++	u32 pressure = KEY08_MSG_PRESSURE(m[1]);
++	u32 width = m[3] >> 4;
++
++	raw_y = m[2] | ((m[3] & 0x03) << 8);
++	raw_x = m[4] | ((m[5] & 0x03) << 8);
++
++	/* the controller reports axes transposed and inverted (vendor) */
++	x = KEY08_RAW_MAX - raw_x;
++	y = KEY08_RAW_MAX - raw_y;
++
++	if (ts->swap_xy)
++		swap(x, y);
++	if (ts->invert_x)
++		x = KEY08_RAW_MAX - x;
++	if (ts->invert_y)
++		y = KEY08_RAW_MAX - y;
++
++	x = x * ts->max_x / KEY08_RAW_MAX;
++	y = y * ts->max_y / KEY08_RAW_MAX;
++
++	if (debug)
++		dev_info(&ts->client->dev,
++			 "raw %02x %02x %02x %02x %02x %02x -> x=%u y=%u (%u,%u)\n",
++			 m[0], m[1], m[2], m[3], m[4], m[5], x, y,
++			 fingers & status, pressure);
++
++	if ((fingers & status) & 1) {
++		ts->touch_down = true;
++		ts->last_x = x;
++		ts->last_y = y;
++		input_report_abs(ts->input, ABS_X, x);
++		input_report_abs(ts->input, ABS_Y, y);
++		input_report_abs(ts->input, ABS_PRESSURE, pressure);
++		input_report_abs(ts->input, ABS_TOOL_WIDTH, width);
++		input_report_key(ts->input, BTN_TOUCH, 1);
++		input_sync(ts->input);
++	} else if (ts->touch_down) {
++		ts->touch_down = false;
++		input_report_key(ts->input, BTN_TOUCH, 0);
++		input_report_abs(ts->input, ABS_PRESSURE, 0);
++		input_sync(ts->input);
++	}
++}
++
++/*
++ * The INT line is level-low and stays asserted while messages are
++ * queued, so drain the FIFO here.  IRQF_ONESHOT keeps the line masked
++ * until this returns; if something is still pending the level trigger
++ * fires again immediately.
++ */
++static irqreturn_t key08_irq(int irq, void *data)
++{
++	struct key08_ts *ts = data;
++	u8 buf[KEY08_MSG_LEN];
++	int i, ret;
++
++	mutex_lock(&ts->lock);
++	for (i = 0; i < KEY08_MAX_MSGS; i++) {
++		ret = i2c_master_recv(ts->client, buf, KEY08_MSG_LEN);
++		if (ret != KEY08_MSG_LEN)
++			break;
++		if (KEY08_MSG_CODE(buf[0]) == KEY08_MSG_10BIT)
++			key08_report(ts, buf);
++	}
++	mutex_unlock(&ts->lock);
++
++	return IRQ_HANDLED;
++}
++
++static int key08_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct key08_ts *ts;
++	int ret, irq;
++
++	dev_info(dev, "probe enter\n");
++
++	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++
++	ts->client = client;
++	mutex_init(&ts->lock);
++	i2c_set_clientdata(client, ts);
++
++	ts->max_x = 320;
++	ts->max_y = 480;
++	device_property_read_u32(dev, "touchscreen-size-x", &ts->max_x);
++	device_property_read_u32(dev, "touchscreen-size-y", &ts->max_y);
++	ts->swap_xy = device_property_read_bool(dev, "touchscreen-swapped-x-y");
++	ts->invert_x = device_property_read_bool(dev, "touchscreen-inverted-x");
++	ts->invert_y = device_property_read_bool(dev, "touchscreen-inverted-y");
++
++	ts->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ts->reset)) {
++		dev_err(dev, "reset gpio: %ld\n", PTR_ERR(ts->reset));
++		return PTR_ERR(ts->reset);
++	}
++	if (!ts->reset && reset_gpio >= 0) {
++		/* bring-up path: instantiated from sysfs without a DT node */
++		ret = devm_gpio_request_one(dev, reset_gpio,
++					    GPIOF_OUT_INIT_HIGH,
++					    "key08-reset");
++		if (ret) {
++			dev_err(dev, "reset gpio %d: %d\n", reset_gpio, ret);
++			return ret;
++		}
++		ts->reset = gpio_to_desc(reset_gpio);
++	}
++	if (ts->reset) {
++		/* RST_N: drive low to assert, then release */
++		gpiod_set_value(ts->reset, 0);
++		usleep_range(2000, 3000);
++		gpiod_set_value(ts->reset, 1);
++		msleep(50);
++	}
++
++	dev_info(dev, "resetting/calibrating\n");
++	ret = key08_calibrate(ts);
++	if (ret)
++		dev_warn(dev, "calibration failed: %d\n", ret);
++	dev_info(dev, "calibration ok\n");
++
++	ts->input = devm_input_allocate_device(dev);
++	if (!ts->input)
++		return -ENOMEM;
++	ts->input->name = "key08-touchscreen";
++	ts->input->id.bustype = BUS_I2C;
++	input_set_drvdata(ts->input, ts);
++	__set_bit(INPUT_PROP_DIRECT, ts->input->propbit);
++	input_set_abs_params(ts->input, ABS_X, 0, ts->max_x, 0, 0);
++	input_set_abs_params(ts->input, ABS_Y, 0, ts->max_y, 0, 0);
++	input_set_abs_params(ts->input, ABS_PRESSURE, 0, 15, 0, 0);
++	input_set_abs_params(ts->input, ABS_TOOL_WIDTH, 0, 15, 0, 0);
++	__set_bit(BTN_TOUCH, ts->input->keybit);
++
++	ret = input_register_device(ts->input);
++	if (ret)
++		return ret;
++
++	irq = client->irq;
++	if (irq <= 0 && irq_gpio >= 0) {
++		/* bring-up path: sysfs-created i2c client, no interrupts */
++		ret = devm_gpio_request_one(dev, irq_gpio, GPIOF_IN,
++					    "key08-irq");
++		if (ret) {
++			dev_err(dev, "irq gpio %d: %d\n", irq_gpio, ret);
++			return ret;
++		}
++		irq = gpio_to_irq(irq_gpio);
++		dev_info(dev, "irq gpio %d -> %d\n", irq_gpio, irq);
++	}
++	if (irq <= 0) {
++		dev_err(dev, "no IRQ: give an interrupts property or irq_gpio=\n");
++		return -ENXIO;
++	}
++
++	ret = devm_request_threaded_irq(dev, irq, NULL, key08_irq,
++					IRQF_TRIGGER_LOW | IRQF_ONESHOT,
++					"key08-ts", ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request IRQ %d\n", irq);
++
++	dev_info(dev, "key08 touchscreen up (i2c 0x%02x, irq %d)\n",
++		 client->addr, irq);
++	return 0;
++}
++
++static const struct of_device_id key08_of_match[] = {
++	{ .compatible = "motorola,key08" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, key08_of_match);
++
++static const struct i2c_device_id key08_id[] = {
++	{ "key08", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, key08_id);
++
++static struct i2c_driver key08_driver = {
++	.driver = {
++		.name		= "key08",
++		.of_match_table	= key08_of_match,
++		.dev_groups	= key08_groups,
++	},
++	.probe		= key08_probe,
++	.id_table	= key08_id,
++};
++module_i2c_driver(key08_driver);
++
++MODULE_DESCRIPTION("Key08/Q5100 capacitive touchscreen (Motorola MSM7x01)");
++MODULE_LICENSE("GPL");

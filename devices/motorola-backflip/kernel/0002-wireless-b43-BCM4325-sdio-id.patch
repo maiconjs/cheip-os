@@ -1,24 +1,48 @@
 diff --git a/drivers/net/wireless/broadcom/b43/sdio.c b/drivers/net/wireless/broadcom/b43/sdio.c
-index 35cf31e7d..f3bcf4c75 100644
+index 35cf31e7d..932a19373 100644
 --- a/drivers/net/wireless/broadcom/b43/sdio.c
 +++ b/drivers/net/wireless/broadcom/b43/sdio.c
-@@ -181,6 +181,7 @@ static void b43_sdio_remove(struct sdio_func *func)
+@@ -121,8 +121,17 @@ static int b43_sdio_probe(struct sdio_func *func,
+ 		tuple = tuple->next;
+ 	}
+ 	if (!vendor || !device) {
+-		error = -ENODEV;
+-		goto out;
++		/*
++		 * Not all shipping cards carry the vendor 0x80 chip-id
++		 * tuple - Motorola's BCM4325 modules (CID prodid 0x0493)
++		 * are one. The tuple only feeds the informational Chip ID
++		 * line; the real detection is ssb's core scan. Fall back
++		 * to the ids the function matched with.
++		 */
++		vendor = func->vendor;
++		device = func->device;
++		dev_info(&func->dev, "no chip-id tuple, using function id %04x:%04x\n",
++			 vendor, device);
+ 	}
+ 
+ 	sdio_claim_host(func);
+@@ -181,6 +190,10 @@ static void b43_sdio_remove(struct sdio_func *func)
  
  static const struct sdio_device_id b43_sdio_ids[] = {
  	{ SDIO_DEVICE(SDIO_VENDOR_ID_BROADCOM, SDIO_DEVICE_ID_BROADCOM_NINTENDO_WII) },
-+	{ SDIO_DEVICE(SDIO_VENDOR_ID_BROADCOM, SDIO_DEVICE_ID_BROADCOM_4325) },
++	/* Motorola Backflip module: CID prodid (nvram "prodid=0x0493");
++	 * this firmware has no 0x80 chip-id tuple, so b43_sdio_probe can
++	 * only match the product id, exactly like the Wii entry. */
++	{ SDIO_DEVICE(SDIO_VENDOR_ID_BROADCOM, SDIO_DEVICE_ID_BROADCOM_4325_MOTO) },
  	{ SDIO_DEVICE(SDIO_VENDOR_ID_CGUYS, SDIO_DEVICE_ID_CGUYS_EW_CG1102GC) },
  	{ },
  };
 diff --git a/include/linux/mmc/sdio_ids.h b/include/linux/mmc/sdio_ids.h
-index dfffda3d8..03edb1d72 100644
+index dfffda3d8..9080a1c30 100644
 --- a/include/linux/mmc/sdio_ids.h
 +++ b/include/linux/mmc/sdio_ids.h
-@@ -55,6 +55,7 @@
+@@ -55,6 +55,8 @@
  
  #define SDIO_VENDOR_ID_BROADCOM			0x02d0
  #define SDIO_DEVICE_ID_BROADCOM_NINTENDO_WII	0x044b
 +#define SDIO_DEVICE_ID_BROADCOM_4325		0x431c
++#define SDIO_DEVICE_ID_BROADCOM_4325_MOTO	0x0493
  #define SDIO_DEVICE_ID_BROADCOM_43241		0x4324
  #define SDIO_DEVICE_ID_BROADCOM_4329		0x4329
  #define SDIO_DEVICE_ID_BROADCOM_4330		0x4330

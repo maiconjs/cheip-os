@@ -1,0 +1,60 @@
+# Linux console keymap for the Motorola Backflip keyboard, mainline kernel.
+#
+# The adp5588 DT keymap (kernel/0003) reports plain PC keycodes, so letters,
+# space, enter and the arrows work out of the box. The Backflip has NO number
+# row: the numbers and specials are printed on the letter keys in the layer
+# Android serves from adp5588_motus.kcm.bin's SYM column (what the keyboard's
+# Alt key enters). The console needs the same bindings; keymap-load installs
+# them (same mechanism as the Dream, different table).
+#
+# Source: system/usr/keychars/adp5588_motus.kcm.bin from
+# cm-7-20130201-NIGHTLY-motus.zip, columns [shift, caps, base, caps_alt,
+# sym, func] decoded as: sym = the printed alt layer, func = alt+shift.
+# Syntax: the loadkeys subset of mkkeymap.py; keycodes here are the PC
+# codes the DT keymap already emits (KEY_Q=16 ...).
+
+# --- alt layer: numbers, top row ---
+	alt keycode  16 = one
+	alt keycode  17 = two
+	alt keycode  18 = three
+	alt keycode  19 = four
+	alt keycode  20 = five
+	alt keycode  21 = six
+	alt keycode  22 = seven
+	alt keycode  23 = eight
+	alt keycode  24 = nine
+	alt keycode  25 = zero
+
+# --- alt layer: specials, home row ---
+	alt keycode  30 = exclam
+	alt keycode  31 = at
+	alt keycode  32 = numbersign
+	alt keycode  33 = dollar
+	alt keycode  34 = percent
+	alt keycode  35 = ampersand
+	alt keycode  36 = asterisk
+	alt keycode  37 = parenleft
+	alt keycode  38 = parenright
+
+# --- alt layer: specials, bottom row ---
+	alt keycode  44 = minus
+	alt keycode  45 = equal
+	alt keycode  46 = plus
+	alt keycode  47 = colon
+	alt keycode  48 = semicolon
+	alt keycode  49 = slash
+	alt keycode  50 = apostrophe
+
+# --- alt layer: the two punctuation keys (sym column) ---
+	alt keycode  51 = quotedbl
+	alt keycode  52 = question
+
+# --- func column = what alt+shift produces ---
+	shift alt keycode  30 = bar
+	shift alt keycode  33 = U+20ac
+	shift alt keycode  36 = asciicircum
+	shift alt keycode  37 = less
+	shift alt keycode  38 = greater
+	shift alt keycode  44 = underscore
+	shift alt keycode  49 = backslash
+	shift alt keycode  52 = U+2026

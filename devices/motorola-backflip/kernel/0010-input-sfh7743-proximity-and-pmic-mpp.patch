@@ -1,0 +1,322 @@
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..960cf5935 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -337,6 +337,17 @@ config INPUT_APANEL
+ 	 To compile this driver as a module, choose M here: the module will
+ 	 be called apanel.
+ 
++config INPUT_GPIO_TRACKBALL
++	tristate "Trackball with one GPIO per direction"
++	depends on GPIOLIB || COMPILE_TEST
++	help
++	  Say Y here for small trackballs whose four outputs each toggle
++	  once per step in one direction, as in the HTC Dream.  It reports
++	  relative motion or, if set up so, cursor keys.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gpio-trackball.
++
+ config INPUT_GPIO_BEEPER
+ 	tristate "Generic GPIO Beeper support"
+ 	depends on GPIOLIB || COMPILE_TEST
+@@ -599,6 +610,17 @@ config INPUT_UINPUT
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called uinput.
+ 
++config INPUT_SFH7743
++	tristate "OSRAM SFH7743 proximity sensor"
++	depends on GPIOLIB
++	help
++	  Say Y to enable support for the OSRAM SFH7743 proximity sensor
++	  used on Motorola MSM7x01 phones.  The sensor is wired to two
++	  GPIOs: an enable output and a latched presence input.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called sfh7743.
++
+ config INPUT_SGI_BTNS
+ 	tristate "SGI Indy/O2 volume button interface"
+ 	depends on SGI_IP22 || SGI_IP32
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..08b6d0fec 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -40,6 +40,7 @@ obj-$(CONFIG_INPUT_E3X0_BUTTON)		+= e3x0-button.o
+ obj-$(CONFIG_INPUT_DRV260X_HAPTICS)	+= drv260x.o
+ obj-$(CONFIG_INPUT_DRV2665_HAPTICS)	+= drv2665.o
+ obj-$(CONFIG_INPUT_DRV2667_HAPTICS)	+= drv2667.o
++obj-$(CONFIG_INPUT_GPIO_TRACKBALL)	+= gpio-trackball.o
+ obj-$(CONFIG_INPUT_GPIO_BEEPER)		+= gpio-beeper.o
+ obj-$(CONFIG_INPUT_GPIO_DECODER)	+= gpio_decoder.o
+ obj-$(CONFIG_INPUT_GPIO_VIBRA)		+= gpio-vibra.o
+@@ -81,6 +82,7 @@ obj-$(CONFIG_INPUT_AXP20X_PEK)		+= axp20x-pek.o
+ obj-$(CONFIG_INPUT_GPIO_ROTARY_ENCODER)	+= rotary_encoder.o
+ obj-$(CONFIG_INPUT_RK805_PWRKEY)	+= rk805-pwrkey.o
+ obj-$(CONFIG_INPUT_SC27XX_VIBRA)	+= sc27xx-vibra.o
++obj-$(CONFIG_INPUT_SFH7743)		+= sfh7743.o
+ obj-$(CONFIG_INPUT_SGI_BTNS)		+= sgi_btns.o
+ obj-$(CONFIG_INPUT_SOC_BUTTON_ARRAY)	+= soc_button_array.o
+ obj-$(CONFIG_INPUT_SPARCSPKR)		+= sparcspkr.o
+diff --git a/drivers/input/misc/sfh7743.c b/drivers/input/misc/sfh7743.c
+new file mode 100644
+index 000000000..486927bae
+--- /dev/null
++++ b/drivers/input/misc/sfh7743.c
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * OSRAM SFH7743 proximity sensor on Motorola MSM7x01 boards
++ * (Backflip "motus").
++ *
++ * The part is not on an i2c bus: an enable line (gpio 16 on motus)
++ * powers the sensor and a latched presence output (gpio 29) is driven
++ * high while an object is close.  The stock driver
++ * (drivers/input/misc/msm-sfh7743.c) configures the presence pin as an
++ * input with a pull-up and takes both edges as interrupts, then reports
++ * the pin state as ABS_DISTANCE.
++ *
++ * Here the same hardware is exposed the mainline way: an EV_SW input
++ * device with SW_FRONT_PROXIMITY (1 = close).  The sensor stays enabled
++ * while the device is open; a sysfs "enable" attribute allows userspace
++ * to power it down entirely.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++struct sfh7743 {
++	struct input_dev *input;
++	struct gpio_desc *enable;
++	struct gpio_desc *sense;
++	int irq;
++	bool enabled;
++};
++
++static void sfh7743_report(struct sfh7743 *sfh)
++{
++	int near = gpiod_get_value(sfh->sense);
++
++	input_report_switch(sfh->input, SW_FRONT_PROXIMITY, near);
++	input_sync(sfh->input);
++}
++
++static irqreturn_t sfh7743_irq(int irq, void *data)
++{
++	struct sfh7743 *sfh = data;
++
++	/* the output is latched; give it a moment to settle */
++	msleep(10);
++	sfh7743_report(sfh);
++
++	return IRQ_HANDLED;
++}
++
++static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
++			    const char *buf, size_t count)
++{
++	struct sfh7743 *sfh = dev_get_drvdata(dev);
++	bool on;
++	int ret;
++
++	ret = kstrtobool(buf, &on);
++	if (ret)
++		return ret;
++
++	if (on && !sfh->enabled) {
++		gpiod_set_value(sfh->enable, 1);
++		msleep(20);
++		sfh->enabled = true;
++		sfh7743_report(sfh);
++	} else if (!on && sfh->enabled) {
++		gpiod_set_value(sfh->enable, 0);
++		sfh->enabled = false;
++	}
++
++	return count;
++}
++
++static ssize_t enable_show(struct device *dev, struct device_attribute *attr,
++			   char *buf)
++{
++	struct sfh7743 *sfh = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", sfh->enabled);
++}
++static DEVICE_ATTR_RW(enable);
++
++static ssize_t near_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct sfh7743 *sfh = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", gpiod_get_value(sfh->sense));
++}
++static DEVICE_ATTR_RO(near);
++
++static struct attribute *sfh7743_attrs[] = {
++	&dev_attr_enable.attr,
++	&dev_attr_near.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(sfh7743);
++
++static int sfh7743_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sfh7743 *sfh;
++	int ret;
++
++	sfh = devm_kzalloc(dev, sizeof(*sfh), GFP_KERNEL);
++	if (!sfh)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, sfh);
++
++	sfh->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(sfh->enable))
++		return dev_err_probe(dev, PTR_ERR(sfh->enable),
++				     "enable gpio\n");
++
++	sfh->sense = devm_gpiod_get(dev, "sense", GPIOD_IN);
++	if (IS_ERR(sfh->sense))
++		return dev_err_probe(dev, PTR_ERR(sfh->sense), "sense gpio\n");
++
++	sfh->input = devm_input_allocate_device(dev);
++	if (!sfh->input)
++		return -ENOMEM;
++	sfh->input->name = "sfh7743-proximity";
++	sfh->input->id.bustype = BUS_HOST;
++	input_set_drvdata(sfh->input, sfh);
++	__set_bit(EV_SW, sfh->input->evbit);
++	__set_bit(SW_FRONT_PROXIMITY, sfh->input->swbit);
++
++	ret = input_register_device(sfh->input);
++	if (ret)
++		return ret;
++
++	sfh->irq = gpiod_to_irq(sfh->sense);
++	if (sfh->irq < 0)
++		return dev_err_probe(dev, sfh->irq, "cannot map sense irq\n");
++
++	ret = devm_request_threaded_irq(dev, sfh->irq, NULL, sfh7743_irq,
++					IRQF_TRIGGER_RISING |
++					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
++					"sfh7743", sfh);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request IRQ %d\n",
++				     sfh->irq);
++
++	/* power the sensor and publish the current state */
++	gpiod_set_value(sfh->enable, 1);
++	sfh->enabled = true;
++	msleep(20);
++	sfh7743_report(sfh);
++
++	dev_info(dev, "SFH7743 proximity ready (irq %d)\n", sfh->irq);
++	return 0;
++}
++
++static int sfh7743_suspend(struct device *dev)
++{
++	struct sfh7743 *sfh = dev_get_drvdata(dev);
++
++	if (sfh->enabled)
++		disable_irq(sfh->irq);
++	return 0;
++}
++
++static int sfh7743_resume(struct device *dev)
++{
++	struct sfh7743 *sfh = dev_get_drvdata(dev);
++
++	if (sfh->enabled)
++		enable_irq(sfh->irq);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sfh7743_pm_ops, sfh7743_suspend,
++				sfh7743_resume);
++
++static const struct of_device_id sfh7743_of_match[] = {
++	{ .compatible = "motorola,sfh7743" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sfh7743_of_match);
++
++static struct platform_driver sfh7743_driver = {
++	.driver = {
++		.name = "sfh7743",
++		.of_match_table = sfh7743_of_match,
++		.pm = &sfh7743_pm_ops,
++		.dev_groups = sfh7743_groups,
++	},
++	.probe = sfh7743_probe,
++};
++module_platform_driver(sfh7743_driver);
++
++MODULE_DESCRIPTION("OSRAM SFH7743 proximity sensor (Motorola MSM7x01)");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/soc/qcom/proc_comm.h b/include/linux/soc/qcom/proc_comm.h
+new file mode 100644
+index 000000000..f1886752d
+--- /dev/null
++++ b/include/linux/soc/qcom/proc_comm.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Qualcomm MSM7x01 "proc_comm": remote calls from the applications
++ * processor to the modem, which owns clocks, pin configuration, power
++ * and reset on these SoCs.
++ */
++#ifndef __SOC_QCOM_PROC_COMM_H
++#define __SOC_QCOM_PROC_COMM_H
++
++#include <linux/types.h>
++
++#define PCOM_RESET_APPS			2
++#define PCOM_RESET_CHIP			3
++#define PCOM_GET_BATT_LEVEL		8
++#define PCOM_CHG_IS_CHARGING		9
++#define PCOM_POWER_DOWN			10
++#define PCOM_CLKCTL_RPC_ENABLE		20
++#define PCOM_CLKCTL_RPC_DISABLE		21
++#define PCOM_CLKCTL_RPC_RESET		22
++#define PCOM_CLKCTL_RPC_SET_FLAGS	23
++#define PCOM_CLKCTL_RPC_SET_RATE	24
++#define PCOM_CLKCTL_RPC_MIN_RATE	25
++#define PCOM_CLKCTL_RPC_MAX_RATE	26
++#define PCOM_CLKCTL_RPC_RATE		27
++#define PCOM_CLKCTL_RPC_PLL_REQUEST	28
++#define PCOM_CLKCTL_RPC_ENABLED		29
++#define PCOM_VREG_SWITCH		30
++#define PCOM_VREG_SET_LEVEL		31
++#define PCOM_RPC_GPIO_TLMM_CONFIG_EX	37
++#define PCOM_GPIO_TLMM_CONFIG_EX	86
++#define PCOM_MSM_HSUSB_PHY_RESET	102
++#define PCOM_GET_BATT_MV_LEVEL		103
++#define PCOM_CHG_USB_IS_PC_CONNECTED	104
++#define PCOM_CHG_USB_IS_CHARGER_CONNECTED 105
++
++/* GP-MN general purpose modulator (N=480, M=freq_khz/10 in data1,
++ * duty 0..100 in data2) - drives the keyboard LED current on Motorola
++ * boards. Value verified by preprocessing the vendor proc_comm.h with
++ * CONFIG_KERNEL_MOTOROLA unset: PCOM_CUSTOMER_CMD1=0x5a, CMD2=0x5b
++ * (anchors: VREG_SWITCH=0x1e, RPC_GPIO_TLMM_CONFIG_EX=0x25,
++ * GET_BATT_MV_LEVEL=0x67 all match the running drivers). */
++#define PCOM_CUSTOMER_CMD1		90
++#define PCOM_CUSTOMER_CMD2		91
++
++/* PMIC MPP configuration.  100 is the "i_sink" variant used by the
++ * Motorola MSM7x01 boards for the button LED current sink (mpp7). */
++#define PCOM_PM_MPP_CONFIG		38
++#define PCOM_PM_MPP_CONFIG_I_SINK	100
++
++int qcom_proc_comm(u32 cmd, u32 *data1, u32 *data2);
++
++#endif
