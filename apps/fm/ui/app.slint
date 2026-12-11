@@ -1,0 +1,629 @@
+// Cheip FM: the radio of the Galaxy Tab A, a port of the Nura app
+// (gtexslte-fm-ui, Python GTK3 + GLES) with the shell's components, icons
+// and theme: Theme is filled from the file the shell writes, so the accent,
+// dark/light and every colour follow Settings > Style
+import { Theme } from "../../../shell/ui/theme.slint";
+import { Icons } from "../../../shell/ui/icons.slint";
+import { Icon, RoundButton, PillButton, Slider, ListRow, Switch, Segmented } from "../../../shell/ui/components.slint";
+export { Theme }
+
+export struct Station { f10: int, name: string, detail: string }
+export struct Pair { k: string, v: string }
+export struct Toggle { key: string, label: string, on: bool }
+
+export global Fm {
+    in property <bool> online: true;
+    in property <bool> powered;
+    in property <bool> seeking;
+    in property <bool> scanning;
+    // a tune was sent and the chip has not answered yet (~0.5 s on the SC2331)
+    in property <bool> tuning;
+    in property <int> scan-progress;
+    in property <int> freq: 10430;
+    in property <int> band-min: 8750;
+    in property <int> band-max: 10800;
+    in property <int> step: 10;
+    in property <string> ps;
+    in property <string> rt;
+    in property <string> rtp;
+    in property <string> pty;
+    in property <[Pair]> rds-info;
+    in property <[string]> af;
+    in property <int> signal;
+    in property <int> dbm: -120;
+    in property <int> snr;
+    in property <bool> stereo;
+    in property <bool> muted;
+    in property <bool> antenna: true;
+    in property <bool> starred;
+    in property <bool> rec;
+    in property <string> rec-time;
+    // visualizer: 16 bands and their peaks, stereo VU (0..1)
+    in property <[float]> spec: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    in property <[float]> peak: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    in property <float> vu-l;
+    in property <float> vu-r;
+    in property <float> pk-l;
+    in property <float> pk-r;
+    // audio
+    in property <[string]> sinks: ["Automática"];
+    in property <int> sink;
+    in property <[Toggle]> dsp;
+    in property <string> dsp-live;
+    in property <[string]> eq-presets: ["Flat", "Voz", "Graves", "Música", "DX De-Hiss", "Desligar"];
+    in property <int> eq-preset;
+    // 6 bands, 0..1 for -12..+12 dB, and the curve through them (viewbox 0..600 x 0..100)
+    in property <[float]> eq;
+    in property <string> eq-path;
+    // RF
+    in property <[string]> profiles: ["Urbano", "Balanceado", "DX", "Estreito", "Ultra-estreito", "Stock Samsung"];
+    in property <int> profile;
+    in property <string> rf-live;
+    in property <int> if-khz: 128;
+    in property <int> atten: 0;
+    in property <bool> af-auto;
+    in property <int> af-jumps;
+    in property <string> center;
+    in property <[Pair]> telemetry;
+    // settings
+    in property <int> region;
+    in property <int> amode;
+    in property <bool> rds-on: true;
+    in property <bool> af-on;
+    in property <bool> softmute;
+    in property <bool> direct-mix;
+    in property <bool> wide;
+    in property <bool> exit-off;
+    in property <int> sleep-left;
+    in property <[Station]> presets;
+    in property <[Station]> stations;
+    in property <string> toast;
+    // moved by the finger; from the daemon otherwise
+    in-out property <float> dial;
+    in-out property <float> vol: 0.8;
+    in-out property <float> hc: 1;
+    in-out property <float> nr: 0.5;
+    in-out property <float> ifs: 0.6;
+    in-out property <float> att: 0.125;
+    in-out property <float> snr-min;
+    in-out property <float> bal: 0.5;
+    in-out property <bool> dragging;
+    in-out property <int> tab;
+    callback power();
+    callback tune(int);
+    callback seek(string);
+    callback volume(float);
+    callback mute();
+    callback star();
+    callback unstar(int);
+    callback scan();
+    callback record();
+    callback center-tune();
+    callback pick-sink(int);
+    callback refresh-sinks();
+    callback dsp-set(string, bool);
+    callback highcut(float);
+    callback nr-set(float);
+    callback eq-pick(int);
+    callback eq-band(int, float);
+    callback profile-pick(int);
+    callback if-set(float);
+    callback att-set(float);
+    callback af-auto-set(bool);
+    callback af-jump();
+    callback region-pick(int);
+    callback amode-pick(int);
+    callback rds-set(bool, bool);
+    callback softmute-set(bool);
+    callback direct-mix-set(bool);
+    callback wide-set(bool);
+    callback snr-set(float);
+    callback bal-set(float);
+    callback sleep-pick(int);
+    callback exit-off-set(bool);
+    public pure function mhz(f: int) -> string {
+        floor(f / 100) + "." + mod(floor(f / 10), 10)
+    }
+    public pure function snap(d: float) -> int {
+        self.band-min + round(d * (self.band-max - self.band-min) / self.step) * self.step
+    }
+}
+
+component Card inherits Rectangle {
+    border-radius: Theme.r-xl;
+    background: Theme.container-low;
+}
+
+component Section inherits Text {
+    color: Theme.primary;
+    font-family: Theme.body; font-size: 14px; font-weight: 600;
+}
+
+component Small inherits Text {
+    color: Theme.on-surface-variant;
+    font-family: Theme.body; font-size: 13px;
+    wrap: word-wrap;
+}
+
+// A row with a switch: label, an optional line under it
+component SwitchRow inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> on;
+    callback toggled(bool);
+    height: root.detail != "" ? 60px : 48px;
+    VerticalLayout {
+        x: 0; width: parent.width - 64px; alignment: center; spacing: 1px;
+        Text { text: root.label; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; overflow: elide; }
+        if root.detail != "": Text { text: root.detail; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+    }
+    Switch { x: parent.width - self.width; on: root.on; toggled(v) => { root.toggled(v); } }
+}
+
+// Choices in a grid of tonal pills, one selected
+component Choices inherits Rectangle {
+    in property <[string]> items;
+    in property <int> selected: -1;
+    in property <int> cols: 3;
+    callback picked(int);
+    property <length> gap: 6px;
+    property <length> cw: (self.width - (self.cols - 1) * self.gap) / self.cols;
+    height: ceil(self.items.length / self.cols) * (40px + self.gap) - self.gap;
+    for it[i] in root.items: Rectangle {
+        x: mod(i, root.cols) * (root.cw + root.gap);
+        y: floor(i / root.cols) * (40px + root.gap);
+        width: root.cw; height: 40px;
+        property <bool> sel: i == root.selected;
+        border-radius: ca.pressed ? 10px : (self.sel ? 20px : 12px);
+        background: self.sel ? Theme.secondary-container : Theme.container-high;
+        animate border-radius { duration: 300ms; easing: spring(0.35); }
+        animate background { duration: Theme.fast; }
+        Text {
+            text: it; color: parent.sel ? Theme.on-secondary-container : Theme.on-surface;
+            font-family: Theme.body; font-size: 13px; font-weight: 600; overflow: elide;
+            horizontal-alignment: center; width: parent.width - 8px;
+        }
+        ca := TouchArea { clicked => { root.picked(i); } }
+    }
+}
+
+// Labelled slider with its value at the right
+component ValueSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in-out property <float> value;
+    callback changed(float);
+    callback released(float);
+    spacing: 0px;
+    HorizontalLayout {
+        Text { text: root.label; color: Theme.on-surface; font-family: Theme.body; font-size: 14px; vertical-alignment: center; }
+        Rectangle { }
+        Text { text: root.value-text; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+    }
+    Slider {
+        value <=> root.value;
+        track: 12px;
+        changed(v) => { Fm.dragging = true; root.changed(v); }
+        released(v) => { Fm.dragging = false; root.released(v); }
+    }
+}
+
+// EQ band: a vertical slider, 0 dB in the middle
+component VSlider inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    callback changed(float);
+    callback released(float);
+    property <float> v: self.value;
+    property <length> h: self.height - 36px;
+    Rectangle {
+        x: (parent.width - 10px) / 2; y: 0; width: 10px; height: root.h;
+        border-radius: 5px; background: Theme.secondary-container;
+    }
+    Rectangle {
+        x: (parent.width - 10px) / 2; width: 10px;
+        y: root.v >= 0.5 ? root.h * (1 - root.v) : root.h / 2;
+        height: abs(root.v - 0.5) * root.h;
+        background: Theme.primary;
+    }
+    Rectangle { x: 6px; width: parent.width - 12px; y: root.h / 2 - 1px; height: 2px; background: Theme.outline-variant; }
+    Rectangle {
+        x: 4px; width: parent.width - 8px; height: ta.pressed ? 4px : 8px;
+        y: root.h * (1 - root.v) - self.height / 2;
+        border-radius: 4px; background: Theme.primary;
+        animate height { duration: 160ms; }
+    }
+    Text {
+        y: root.h + 2px; height: 16px; width: parent.width; horizontal-alignment: center;
+        text: round((root.v - 0.5) * 48) / 2 + " dB";
+        color: Theme.on-surface; font-family: Theme.body; font-size: 11px;
+    }
+    Text {
+        y: root.h + 18px; height: 16px; width: parent.width; horizontal-alignment: center;
+        text: root.label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px;
+    }
+    ta := TouchArea {
+        height: root.h;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { Fm.dragging = true; root.v = clamp(1 - self.mouse-y / root.h, 0, 1); root.changed(root.v); }
+            if e.kind == PointerEventKind.up { Fm.dragging = false; root.released(root.v); }
+        }
+        moved => { if self.pressed { root.v = clamp(1 - self.mouse-y / root.h, 0, 1); root.changed(root.v); } }
+    }
+}
+
+// Pairs in two columns: label dim, value bright
+component Pairs inherits VerticalLayout {
+    in property <[Pair]> items;
+    spacing: 4px;
+    for p in root.items: HorizontalLayout {
+        spacing: 8px;
+        Text { text: p.k; width: 40%; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+        Text { text: p.v; color: Theme.on-surface; font-family: Theme.body; font-size: 13px; overflow: elide; }
+    }
+}
+
+// The visualizer: 16-band spectrum with falling peaks, stereo VU under it
+component Visualizer inherits Rectangle {
+    in property <color> ink;
+    border-radius: Theme.r-lg;
+    background: Theme.surface.with-alpha(0.35);
+    property <length> pad: 10px;
+    property <length> bw: (self.width - 2 * self.pad) / 16;
+    property <length> sh: self.height - 44px;
+    for s[i] in Fm.spec: Rectangle {
+        x: root.pad + i * root.bw + 2px; width: root.bw - 4px;
+        height: max(2px, s * root.sh);
+        y: root.pad + root.sh - self.height;
+        border-radius: 3px;
+        background: @linear-gradient(0deg, Theme.primary 0%, Theme.tertiary 100%);
+        animate height, y { duration: 140ms; easing: Theme.ease; }
+    }
+    for p[i] in Fm.peak: Rectangle {
+        x: root.pad + i * root.bw + 2px; width: root.bw - 4px; height: 3px;
+        y: root.pad + root.sh - p * root.sh - 4px;
+        border-radius: 1.5px; background: root.ink.with-alpha(0.85);
+        visible: p > 0.02;
+        animate y { duration: 140ms; }
+    }
+    for c[j] in [{l: "L", v: Fm.vu-l, p: Fm.pk-l}, {l: "R", v: Fm.vu-r, p: Fm.pk-r}]: Rectangle {
+        x: root.pad; y: root.height - 30px + j * 12px; width: root.width - 2 * root.pad; height: 8px;
+        Text { x: 0; text: c.l; color: root.ink; font-family: Theme.body; font-size: 9px; vertical-alignment: center; }
+        Rectangle {
+            x: 12px; width: parent.width - 12px; border-radius: 4px; background: Theme.outline-variant.with-alpha(0.5);
+            Rectangle {
+                x: 0; width: parent.width * c.v; border-radius: 4px;
+                background: c.v > 0.92 ? Theme.error : Theme.primary;
+                animate width { duration: 120ms; }
+            }
+            Rectangle { x: parent.width * c.p - 1px; width: 2px; background: root.ink; visible: c.p > 0.02; }
+        }
+    }
+}
+
+component Hero inherits Rectangle {
+    property <int> shown: Fm.dragging ? Fm.snap(Fm.dial) : Fm.freq;
+    property <color> ink: Fm.powered ? Theme.on-primary-container : Theme.on-surface;
+    border-radius: Theme.r-xl;
+    background: Fm.powered ? Theme.primary-container : Theme.container;
+    animate background { duration: Theme.slow; easing: Theme.ease; }
+    height: hv.preferred-height;
+    hv := VerticalLayout {
+        padding: 18px; spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: !Fm.online ? "Serviço de rádio parado"
+                    : !Fm.powered ? "Desligado"
+                    : Fm.scanning ? "Varrendo a banda… " + Fm.scan-progress + "%"
+                    : Fm.seeking ? "Buscando…"
+                    : Fm.tuning ? "Sintonizando…"
+                    : Fm.ps != "" ? Fm.ps : "FM";
+                color: root.ink; font-family: Theme.body; font-size: 16px; font-weight: 600; overflow: elide;
+            }
+            Rectangle { }
+            if Fm.powered && Fm.stereo: Rectangle {
+                width: st.preferred-width + 16px; height: 22px; border-radius: 11px; background: root.ink.with-alpha(0.15);
+                st := Text { text: "ESTÉREO"; color: root.ink; font-family: Theme.body; font-size: 11px; font-weight: 700; }
+            }
+            if Fm.rec: Rectangle {
+                width: rt.preferred-width + 16px; height: 22px; border-radius: 11px; background: Theme.error;
+                rt := Text { text: "● " + Fm.rec-time; color: Theme.on-error; font-family: Theme.body; font-size: 11px; font-weight: 700; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: Fm.mhz(root.shown); color: root.ink;
+                font-family: Theme.display; font-size: 72px; font-weight: 400; vertical-alignment: bottom;
+            }
+            Text { text: "MHz"; color: root.ink; opacity: 0.8; font-family: Theme.body; font-size: 18px; vertical-alignment: bottom; }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center; spacing: 4px;
+                RoundButton {
+                    icon: Fm.starred ? Icons.star-f : Icons.star;
+                    tint: Fm.starred ? Theme.primary : root.ink;
+                    clicked => { Fm.star(); }
+                }
+            }
+        }
+        // signal: bars, dBm (signed, as the chip and the stock app give it), SNR
+        HorizontalLayout {
+            spacing: 3px; height: 18px;
+            for i in 5: Rectangle {
+                width: 5px; height: 4px + i * 3.5px; y: parent.height - self.height;
+                border-radius: 2px;
+                background: Fm.powered && Fm.signal > i * 20 ? root.ink : root.ink.with-alpha(0.2);
+            }
+            Text {
+                text: !Fm.powered ? "  O rádio usa o fone como antena"
+                    : !Fm.antenna ? "  Conecte o fone: ele é a antena"
+                    : "  " + Fm.dbm + " dBm  ·  SNR " + Fm.snr + " dB" + (Fm.pty != "" ? "  ·  " + Fm.pty : "");
+                color: !Fm.antenna && Fm.powered ? Theme.error : root.ink; opacity: 0.85;
+                font-family: Theme.body; font-size: 13px; vertical-alignment: center; overflow: elide;
+            }
+        }
+        Visualizer { height: 140px; ink: root.ink; }
+        if Fm.powered && Fm.rt != "": Text {
+            text: Fm.rt; color: root.ink; font-family: Theme.body; font-size: 15px; wrap: word-wrap;
+        }
+        if Fm.powered && Fm.rtp != "": Text {
+            text: "♪ " + Fm.rtp; color: root.ink; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide;
+        }
+        if Fm.powered && Fm.af.length > 0: HorizontalLayout {
+            spacing: 4px; alignment: start;
+            Text { text: "AF"; color: root.ink; opacity: 0.7; font-family: Theme.body; font-size: 12px; vertical-alignment: center; }
+            for a in Fm.af: Rectangle {
+                width: at.preferred-width + 12px; height: 22px; border-radius: 6px;
+                background: root.ink.with-alpha(0.12);
+                at := Text { text: a; color: root.ink; font-family: Theme.body; font-size: 11px; }
+            }
+        }
+    }
+}
+
+// Dial, tuning keys, actions, volume and output
+component Deck inherits VerticalLayout {
+    spacing: 10px;
+    Slider {
+        value <=> Fm.dial;
+        track: 24px;
+        changed(v) => { Fm.dragging = true; }
+        released(v) => { Fm.dragging = false; Fm.tune(Fm.snap(v)); }
+    }
+    HorizontalLayout {
+        Small { text: Fm.mhz(Fm.band-min); }
+        Rectangle { }
+        Small { text: Fm.mhz(Fm.band-max); horizontal-alignment: right; }
+    }
+    HorizontalLayout {
+        alignment: space-around;
+        RoundButton {
+            y: 12px; size: 56px; icon: Icons.prev; fill: Theme.secondary-container; tint: Theme.on-secondary-container;
+            clicked => { Fm.seek("down"); }
+        }
+        PillButton { y: 20px; label: "−0,1"; pad: 14px; clicked => { Fm.tune(max(Fm.band-min, Fm.freq - Fm.step)); } }
+        Rectangle {
+            width: 80px; height: 80px;
+            border-radius: pw.pressed ? 22px : (Fm.powered ? 28px : 40px);
+            background: Fm.powered ? Theme.primary : Theme.primary-container;
+            animate border-radius { duration: 380ms; easing: spring(0.35); }
+            animate background { duration: Theme.fast; }
+            Icon { d: Icons.power; size: 36px; tint: Fm.powered ? Theme.on-primary : Theme.on-primary-container; }
+            pw := TouchArea { clicked => { Fm.power(); } }
+        }
+        PillButton { y: 20px; label: "+0,1"; pad: 14px; clicked => { Fm.tune(min(Fm.band-max, Fm.freq + Fm.step)); } }
+        RoundButton {
+            y: 12px; size: 56px; icon: Icons.next; fill: Theme.secondary-container; tint: Theme.on-secondary-container;
+            clicked => { Fm.seek("up"); }
+        }
+    }
+    HorizontalLayout {
+        alignment: space-around;
+        PillButton { label: Fm.scanning ? "Parar" : "Varrer"; icon: Fm.scanning ? Icons.stop : Icons.search; active: Fm.scanning; clicked => { Fm.scan(); } }
+        PillButton { label: Fm.rec ? "Parar" : "Gravar"; icon: Fm.rec ? Icons.stop-f : Icons.mic; danger: Fm.rec; clicked => { Fm.record(); } }
+        PillButton { label: "Centro"; icon: Icons.tune; clicked => { Fm.center-tune(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        RoundButton {
+            y: 2px; icon: Fm.muted ? Icons.mute : Icons.speaker;
+            tint: Fm.muted ? Theme.error : Theme.on-surface-variant;
+            clicked => { Fm.mute(); }
+        }
+        Slider {
+            value <=> Fm.vol;
+            track: 32px;
+            changed(v) => { Fm.dragging = true; Fm.volume(v); }
+            released(v) => { Fm.dragging = false; }
+        }
+        Text {
+            width: 40px; text: round(Fm.vol * 100) + "%"; color: Theme.on-surface-variant;
+            font-family: Theme.body; font-size: 13px; vertical-alignment: center; horizontal-alignment: right;
+        }
+    }
+}
+
+component FavoritesTab inherits VerticalLayout {
+    spacing: 4px;
+    if Fm.presets.length == 0: Small {
+        text: "Nenhuma favorita. Toque na estrela ao lado da frequência para guardar a estação.";
+    }
+    for p in Fm.presets: Rectangle {
+        height: 72px;
+        ListRow {
+            x: 0; width: parent.width - 52px;
+            icon: Icons.star-f; label: p.name; detail: Fm.mhz(p.f10) + " MHz" + (p.f10 == Fm.freq ? "  ·  tocando" : "");
+            clicked => { Fm.tune(p.f10); }
+        }
+        RoundButton { x: parent.width - 48px; y: (parent.height - self.height) / 2; icon: Icons.trash; clicked => { Fm.unstar(p.f10); } }
+    }
+}
+
+component StationsTab inherits VerticalLayout {
+    spacing: 4px;
+    if Fm.scanning: Rectangle {
+        height: 4px; border-radius: 2px; background: Theme.secondary-container;
+        Rectangle { x: 0; width: parent.width * Fm.scan-progress / 100; border-radius: 2px; background: Theme.primary; animate width { duration: Theme.fast; } }
+    }
+    if Fm.stations.length == 0 && !Fm.scanning: Small {
+        text: Fm.powered ? "Toque em Varrer para procurar as estações da banda." : "Ligue o rádio e toque em Varrer para procurar as estações.";
+    }
+    for s in Fm.stations: ListRow {
+        icon: Icons.radio-f; label: s.name; detail: s.detail;
+        clicked => { Fm.tune(s.f10); }
+    }
+}
+
+component DspTab inherits VerticalLayout {
+    spacing: 10px;
+    Section { text: "Processamento de áudio"; }
+    for t in Fm.dsp: SwitchRow { label: t.label; on: t.on; toggled(v) => { Fm.dsp-set(t.key, v); } }
+    ValueSlider {
+        label: "Corte de agudos"; value-text: round(3000 + Fm.hc * 12000) + " Hz";
+        value <=> Fm.hc; released(v) => { Fm.highcut(v); }
+    }
+    ValueSlider {
+        label: "Redução de ruído"; value-text: round(Fm.nr * 100) + "%";
+        value <=> Fm.nr; released(v) => { Fm.nr-set(v); }
+    }
+    ValueSlider {
+        label: "Balanço"; value-text: Fm.bal < 0.48 ? "E " + round((0.5 - Fm.bal) * 200) : Fm.bal > 0.52 ? "D " + round((Fm.bal - 0.5) * 200) : "Centro";
+        value <=> Fm.bal; released(v) => { Fm.bal-set(v); }
+    }
+    Small { text: Fm.dsp-live; }
+    Section { text: "Equalizador de 6 bandas"; }
+    Choices { items: Fm.eq-presets; selected: Fm.eq-preset; picked(i) => { Fm.eq-pick(i); } }
+    // the response curve over the bands
+    Rectangle {
+        height: 80px; border-radius: Theme.r-md; background: Theme.container;
+        Rectangle { y: parent.height / 2; height: 1px; background: Theme.outline-variant; }
+        Path {
+            width: parent.width; height: parent.height;
+            commands: Fm.eq-path; viewbox-width: 600; viewbox-height: 100;
+            stroke: Theme.primary; stroke-width: 3px; fill: transparent;
+        }
+    }
+    HorizontalLayout {
+        height: 190px; spacing: 4px;
+        for b[i] in Fm.eq: VSlider {
+            value: b; label: ["80", "250", "1k", "3k", "6k", "12k"][i];
+            released(v) => { Fm.eq-band(i, v); }
+        }
+    }
+}
+
+component RfTab inherits VerticalLayout {
+    spacing: 10px;
+    Section { text: "Perfil de RF e seletividade"; }
+    Choices { items: Fm.profiles; selected: Fm.profile; picked(i) => { Fm.profile-pick(i); } }
+    Small { text: Fm.rf-live; }
+    ValueSlider {
+        label: "Deslocamento de FI (NCO)"; value-text: round(80 + Fm.ifs * 80) + " kHz";
+        value <=> Fm.ifs; released(v) => { Fm.if-set(v); }
+    }
+    ValueSlider {
+        label: "Atenuador de RF"; value-text: (round((-6 + Fm.att * 48) / 6) * 6) + " dB";
+        value <=> Fm.att; released(v) => { Fm.att-set(v); }
+    }
+    ValueSlider {
+        label: "SNR mínimo na busca"; value-text: Fm.snr-min < 0.02 ? "desligado" : round(Fm.snr-min * 30) + " dB";
+        value <=> Fm.snr-min; released(v) => { Fm.snr-set(v); }
+    }
+    SwitchRow { label: "Soft-mute"; detail: "Abafa o chiado em sinal fraco (padrão do Android)"; on: Fm.softmute; toggled(v) => { Fm.softmute-set(v); } }
+    SwitchRow { label: "AF automático"; detail: "Troca para a frequência alternativa mais forte · " + Fm.af-jumps + " saltos"; on: Fm.af-auto; toggled(v) => { Fm.af-auto-set(v); } }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        PillButton { label: "Saltar AF"; clicked => { Fm.af-jump(); } }
+        PillButton { label: "Centro ±50 kHz"; icon: Icons.tune; clicked => { Fm.center-tune(); } }
+    }
+    if Fm.center != "": Small { text: Fm.center; }
+    Section { text: "Telemetria do SC2331"; }
+    Pairs { items: Fm.telemetry; }
+    Section { text: "RDS"; }
+    Pairs { items: Fm.rds-info; }
+}
+
+component SettingsTab inherits VerticalLayout {
+    spacing: 10px;
+    Section { text: "Região"; }
+    Choices { items: ["Brasil", "Europa", "Am. Norte", "Japão"]; cols: 4; selected: Fm.region; picked(i) => { Fm.region-pick(i); } }
+    Section { text: "Estéreo"; }
+    Choices { items: ["Automático", "Estéreo", "Mono"]; selected: Fm.amode; picked(i) => { Fm.amode-pick(i); } }
+    Section { text: "Saída de áudio"; }
+    Choices { items: Fm.sinks; cols: 2; selected: Fm.sink; picked(i) => { Fm.pick-sink(i); } }
+    PillButton { label: "Atualizar saídas"; icon: Icons.refresh; clicked => { Fm.refresh-sinks(); } }
+    SwitchRow { label: "RDS / RBDS e RT+"; on: Fm.rds-on; toggled(v) => { Fm.rds-set(v, Fm.af-on); } }
+    SwitchRow { label: "AF pelo RDS"; detail: "Frequências alternativas da mesma rede"; on: Fm.af-on; toggled(v) => { Fm.rds-set(Fm.rds-on, v); } }
+    SwitchRow { label: "Banda larga 76–108 MHz"; on: Fm.wide; toggled(v) => { Fm.wide-set(v); } }
+    SwitchRow { label: "Mix direto no codec (VBC)"; detail: "Áudio pelo hardware, sem passar pelo processador"; on: Fm.direct-mix; toggled(v) => { Fm.direct-mix-set(v); } }
+    SwitchRow { label: "Desligar o rádio ao fechar"; on: Fm.exit-off; toggled(v) => { Fm.exit-off-set(v); } }
+    Section { text: Fm.sleep-left > 0 ? "Desligar em " + ceil(Fm.sleep-left / 60) + " min" : "Desligar após"; }
+    Choices { items: ["Nunca", "15 min", "30 min", "60 min"]; cols: 4; selected: -1; picked(i) => { Fm.sleep-pick(i); } }
+}
+
+component Tabs inherits VerticalLayout {
+    spacing: 12px;
+    Segmented {
+        items: ["Favoritas", "Estações", "DSP & EQ", "RF", "Ajustes"];
+        selected: Fm.tab;
+        picked(i) => { Fm.tab = i; }
+    }
+    if Fm.tab == 0: FavoritesTab { }
+    if Fm.tab == 1: StationsTab { }
+    if Fm.tab == 2: DspTab { }
+    if Fm.tab == 3: RfTab { }
+    if Fm.tab == 4: SettingsTab { }
+}
+
+export component FmWindow inherits Window {
+    title: "Rádio FM";
+    // the shell draws no frame around apps: none from winit either
+    no-frame: true;
+    preferred-width: 533px;
+    preferred-height: 853px;
+    background: Theme.surface;
+    property <bool> land: self.width > self.height;
+
+    if !root.land: Flickable {
+        viewport-height: pv.preferred-height;
+        pv := VerticalLayout {
+            padding: 16px; spacing: 14px;
+            Text { text: "Rádio FM"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
+            Hero { }
+            Deck { }
+            Tabs { }
+            Rectangle { height: 40px; }
+        }
+    }
+    if root.land: HorizontalLayout {
+        Flickable {
+            width: 46%;
+            viewport-height: lv.preferred-height;
+            lv := VerticalLayout {
+                padding: 16px; spacing: 14px;
+                Hero { }
+                Deck { }
+            }
+        }
+        Flickable {
+            viewport-height: rv.preferred-height;
+            rv := VerticalLayout {
+                padding: 16px; spacing: 14px;
+                Tabs { }
+                Rectangle { height: 40px; }
+            }
+        }
+    }
+
+    // short messages from the radio, over everything
+    if Fm.toast != "": Rectangle {
+        x: 16px; y: root.height - 80px; width: root.width - 32px; height: 52px;
+        border-radius: Theme.r-sm; background: Theme.inverse-surface;
+        Text {
+            x: 16px; width: parent.width - 32px; text: Fm.toast; color: Theme.inverse-on-surface;
+            font-family: Theme.body; font-size: 14px; vertical-alignment: center; overflow: elide;
+        }
+    }
+}

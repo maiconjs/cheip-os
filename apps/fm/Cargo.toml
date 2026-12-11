@@ -1,0 +1,26 @@
+[package]
+name = "cheip-fm"
+version = "1.0.0"
+edition = "2021"
+description = "Cheip OS FM Radio for the Galaxy Tab A (SC2331), a front end for gtexslte-fmd"
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[[bin]]
+name = "cheip-fm"
+path = "src/main.rs"
+
+[dependencies]
+# same window setup as the Calculator: Wayland, CPU drawing into shared memory
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit-wayland", "renderer-software"] }
+# the daemon speaks one JSON object per line
+serde_json = "1"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"

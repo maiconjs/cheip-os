@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Rádio FM
+Comment=FM radio with RDS
+Exec=/usr/bin/cheip-fm
+Categories=Audio;AudioVideo;

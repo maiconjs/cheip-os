@@ -35,6 +35,8 @@ pub const CURATED: &[Curated] = &[
     Curated { pkg: "dino", name: "Dino", summary: "Chat over XMPP", category: "Social", desktop: "im.dino.Dino", about: "Modern XMPP chat with encryption, group chats and file sharing.", hidden: false },
     Curated { pkg: "komikku", name: "Komikku", summary: "Read manga and comics", category: "Books", desktop: "info.febvre.Komikku", about: "Reads manga, webtoons and comics from many online sources or from files, made for phones.", hidden: false },
     Curated { pkg: "solanum", name: "Solanum", summary: "Focus timer", category: "Tools", desktop: "org.gnome.Solanum", about: "Work in short focused sessions with breaks in between, the Pomodoro way.", hidden: false },
+    // gtexslte: the FM radio (apps/fm, installed by the device build, not from apk): never offered, shown on the home when installed
+    Curated { pkg: "cheip-fm", name: "Rádio FM", summary: "FM radio with RDS", category: "Music", desktop: "org.cheipos.fm", about: "Listen to FM stations with the headphones as the antenna.", hidden: true },
     Curated { pkg: "gnome-mines", name: "Mines", summary: "Clear the field, mind the mines", category: "Games", desktop: "org.gnome.Mines", about: "The puzzle of the hidden mines, in small, medium and large fields.", hidden: true },
 ];
 

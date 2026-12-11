@@ -7,7 +7,7 @@ name: Shell dev build (armv7, fast)
 on:
   push:
     branches: [main, gtexslte-port]
-    paths: ["shell/**", ".github/workflows/shell-dev.yml"]
+    paths: ["shell/**", "apps/**", ".github/workflows/shell-dev.yml"]
   workflow_dispatch:
 
 permissions:
@@ -98,3 +98,30 @@ jobs:
         run: |
           gh release view shell-dev >/dev/null 2>&1 || gh release create shell-dev --prerelease --title "Shell dev build" --notes "Latest shell binary from main, for testing on the phone. Not a system release." --target main
           gh release upload shell-dev cheip-shell-skia cheip-shell-skia.sha256 --clobber
+
+  # gtexslte: the FM radio app (apps/fm), a Wayland window like the
+  # Calculator; it uses the shell's theme, icons and components. Published
+  # as cheip-fm-armv7 next to the shell
+  build-fm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alpine edge armv7 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/fm
+          key: armv7-fm
+      - name: Build
+        run: |
+          sh scripts/cross-app.sh sysroot fm cheip-fm-armv7
+          sha256sum cheip-fm-armv7 > cheip-fm-armv7.sha256 && echo "${GITHUB_SHA}" > cheip-fm-armv7.commit
+      - name: Publish (shell-dev prerelease)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view shell-dev >/dev/null 2>&1 || gh release create shell-dev --prerelease --title "Shell dev build" --notes "Latest shell binary from main, for testing on the phone. Not a system release." --target main
+          gh release upload shell-dev cheip-fm-armv7 cheip-fm-armv7.sha256 cheip-fm-armv7.commit --clobber

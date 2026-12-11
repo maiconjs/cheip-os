@@ -230,6 +230,7 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
         "linux.dialect" => i.get_language_f(),
+        "linux.cheip-fm" => i.get_radio_f(),
         "linux.gnome-text-editor" => i.get_edit_f(),
         "linux.gnome-console" => i.get_code_f(),
         "linux.gnome-chess" => i.get_star_f(),
