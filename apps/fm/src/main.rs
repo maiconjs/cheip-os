@@ -53,8 +53,13 @@ static FAST: AtomicBool = AtomicBool::new(false);
 struct St {
     presets: Vec<(i32, String)>,
     stations: Vec<Station>,
-    sink_names: Vec<String>,
-    target_sink: String,
+    /// outputs from list_outputs: speaker, headphones, bt:<addr>
+    outputs: Vec<String>,
+    /// the output picked (ui.json), and the one the lease asks for now
+    want_output: String,
+    cur_output: String,
+    lease: Option<mpsc::Sender<String>>,
+    last_err: String,
     peaks: [f32; 16],
     eq: Vec<f32>,
     dsp: Vec<Toggle>,
@@ -165,7 +170,63 @@ fn region_index(region: i32, deemph: i32) -> i32 {
     }
 }
 
-/// A reply from the daemon on screen (status snapshot, sink list or an error)
+/// Holds the daemon's exclusive output lease: FM straight to the codec with
+/// aplay (or to a Bluetooth device). Cheip has no PipeWire, and without the
+/// lease the daemon plays through pw-cat, which is not there: silence. The
+/// daemon gives the audio back, and turns the radio off, when this
+/// connection closes (the app went away)
+fn lease(rx: mpsc::Receiver<String>) {
+    let line = |o: &str| format!("{}\n", json!({"cmd": "exclusive", "enabled": true, "output": o}));
+    let Ok(mut out) = rx.recv() else { return };
+    loop {
+        let Ok(mut s) = UnixStream::connect(SOCK) else {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+        let mut alive = s.write_all(line(&out).as_bytes()).is_ok();
+        let mut buf = [0u8; 16384];
+        while alive {
+            // replies are status snapshots: dropped; EOF = the daemon restarted
+            match std::io::Read::read(&mut s, &mut buf) {
+                Ok(0) => alive = false,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => alive = false,
+            }
+            match rx.try_recv() {
+                Ok(o) => {
+                    out = o;
+                    alive = alive && s.write_all(line(&out).as_bytes()).is_ok();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// The output to use: the one picked, but the speaker while no headphones
+/// are in (they are the antenna too, and the stock app plays in them)
+fn effective_output(want: &str, jack: bool) -> String {
+    if want == "headphones" && !jack { "speaker".into() } else { want.into() }
+}
+
+fn route(jack: bool) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let eff = effective_output(&s.want_output, jack);
+        if eff != s.cur_output {
+            if let Some(l) = &s.lease {
+                let _ = l.send(eff.clone());
+            }
+            s.cur_output = eff;
+        }
+    });
+}
+
+/// A reply from the daemon on screen (status snapshot, output list or an error)
 fn apply(ui: &FmWindow, r: std::io::Result<Value>) {
     let fm = ui.global::<Fm>();
     let v = match r {
@@ -182,8 +243,8 @@ fn apply(ui: &FmWindow, r: std::io::Result<Value>) {
         let e = text(&v["error"]);
         toast(ui, if e.is_empty() { "O rádio recusou o comando" } else { &e });
     }
-    if let Some(a) = v["sinks"].as_array() {
-        show_sinks(ui, a);
+    if let Some(a) = v["outputs"].as_array() {
+        show_outputs(ui, a);
     }
     if v.get("freq_10khz").is_none() {
         return;
@@ -398,14 +459,17 @@ fn apply(ui: &FmWindow, r: std::io::Result<Value>) {
     fm.set_softmute(flag(&ext["softmute"]));
     fm.set_wide(flag(&ext["wide_band"]));
     fm.set_sleep_left(num(&ext["sleep_s"], 0));
-    let sink = text(&v["target_sink"]);
-    ST.with(|s| {
+    route(flag(&v["antenna_jack"]));
+    let ex = &ext["exclusive"];
+    let (active, err) = (text(&ex["output"]), text(&ex["error"]));
+    let new_err = ST.with(|s| {
         let mut s = s.borrow_mut();
-        if s.target_sink != sink {
-            fm.set_sink(s.sink_names.iter().position(|n| *n == sink).map(|i| i as i32 + 1).unwrap_or(0));
-            s.target_sink = sink;
-        }
+        fm.set_sink(s.outputs.iter().position(|o| *o == active).map(|i| i as i32).unwrap_or(-1));
+        (err != s.last_err).then(|| std::mem::replace(&mut s.last_err, err.clone()))
     });
+    if new_err.is_some() && !err.is_empty() {
+        toast(ui, &format!("Saída de áudio: {err}"));
+    }
     fm.set_starred(ST.with(|s| s.borrow().presets.iter().any(|(pf, _)| *pf == f)));
 
     // stations found by the band scan
@@ -435,17 +499,21 @@ fn apply(ui: &FmWindow, r: std::io::Result<Value>) {
     });
 }
 
-fn show_sinks(ui: &FmWindow, a: &[Value]) {
-    let names: Vec<String> = a.iter().map(|e| text(&e["name"])).filter(|n| !n.is_empty()).collect();
-    let mut shown: Vec<SharedString> = vec!["Automática".into()];
-    shown.extend(names.iter().map(|n| n.trim_start_matches("alsa_output.").trim_start_matches("bluez_output.").replace('_', " ").into()));
-    let fm = ui.global::<Fm>();
-    fm.set_sinks(model(shown));
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        fm.set_sink(names.iter().position(|n| *n == s.target_sink).map(|i| i as i32 + 1).unwrap_or(0));
-        s.sink_names = names;
-    });
+fn show_outputs(ui: &FmWindow, a: &[Value]) {
+    let ids: Vec<String> = a.iter().map(|e| text(&e["id"])).collect();
+    let shown: Vec<SharedString> = a
+        .iter()
+        .map(|e| {
+            let name = match text(&e["id"]).as_str() {
+                "speaker" => "Alto-falante".to_string(),
+                "headphones" => "Fone de ouvido".to_string(),
+                _ => text(&e["name"]),
+            };
+            (if flag(&e["connected"]) { name } else { format!("{name} (desconectado)") }).into()
+        })
+        .collect();
+    ui.global::<Fm>().set_sinks(model(shown));
+    ST.with(|s| s.borrow_mut().outputs = ids);
 }
 
 fn config_dir() -> PathBuf {
@@ -492,13 +560,13 @@ fn show_presets(ui: &FmWindow) {
 fn cfg_bool(key: &str, default: bool) -> bool {
     ST.with(|s| s.borrow().cfg[key].as_bool().unwrap_or(default))
 }
-fn cfg_set(key: &str, v: bool) {
+fn cfg_set(key: &str, v: impl Into<Value>) {
     let c = ST.with(|s| {
         let mut s = s.borrow_mut();
         if !s.cfg.is_object() {
             s.cfg = json!({});
         }
-        s.cfg[key] = json!(v);
+        s.cfg[key] = v.into();
         s.cfg.clone()
     });
     save_json("ui.json", &c);
@@ -548,7 +616,15 @@ fn main() -> Result<(), slint::PlatformError> {
         s.cfg = load_json("ui.json");
     });
     show_presets(&ui);
-    ui.global::<Fm>().set_exit_off(cfg_bool("power_off_on_exit", false));
+
+    // the output lease (see lease()); headphones by default, as the stock app
+    let (ltx, lrx) = mpsc::channel::<String>();
+    std::thread::spawn(move || lease(lrx));
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.want_output = s.cfg["output"].as_str().unwrap_or("headphones").to_string();
+        s.lease = Some(ltx);
+    });
 
     // commands: one thread, in order (a scan takes seconds, a tune ~0.5 s)
     let (tx, rx) = mpsc::channel::<Value>();
@@ -577,7 +653,7 @@ fn main() -> Result<(), slint::PlatformError> {
         post(&w, r);
         std::thread::sleep(Duration::from_millis(pause));
     });
-    let _ = tx.send(json!({"cmd": "list_sinks"}));
+    let _ = tx.send(json!({"cmd": "list_outputs"}));
 
     let fm = ui.global::<Fm>();
     let send = {
@@ -671,11 +747,18 @@ fn main() -> Result<(), slint::PlatformError> {
         s(json!({"cmd": "center_tune"}));
     });
     let s = send.clone();
-    fm.on_refresh_sinks(move || s(json!({"cmd": "list_sinks"})));
-    let s = send.clone();
+    fm.on_refresh_sinks(move || s(json!({"cmd": "list_outputs"})));
+    let (s, w) = (send.clone(), ui.as_weak());
     fm.on_pick_sink(move |i| {
-        let name = if i <= 0 { String::new() } else { ST.with(|x| x.borrow().sink_names.get(i as usize - 1).cloned().unwrap_or_default()) };
-        s(json!({"cmd": "set_sink", "sink": name}));
+        let Some(ui) = w.upgrade() else { return };
+        let Some(id) = ST.with(|x| x.borrow().outputs.get(i.max(0) as usize).cloned()) else { return };
+        cfg_set("output", id.clone());
+        ST.with(|x| x.borrow_mut().want_output = id.clone());
+        route(ui.global::<Fm>().get_antenna());
+        if id == "headphones" && !ui.global::<Fm>().get_antenna() {
+            toast(&ui, "Conecte o fone: até lá o som sai no alto-falante");
+        }
+        s(json!({"cmd": "list_outputs"}));
     });
     let s = send.clone();
     fm.on_dsp_set(move |k, on| {
@@ -763,13 +846,6 @@ fn main() -> Result<(), slint::PlatformError> {
         toast(&ui, &if m == 0 { "Timer desligado".to_string() } else { format!("O rádio desliga em {m} min") });
     });
     let w = ui.as_weak();
-    fm.on_exit_off_set(move |on| {
-        cfg_set("power_off_on_exit", on);
-        if let Some(ui) = w.upgrade() {
-            ui.global::<Fm>().set_exit_off(on);
-        }
-    });
-    let w = ui.as_weak();
     fm.on_star(move || {
         let Some(ui) = w.upgrade() else { return };
         let g = ui.global::<Fm>();
@@ -797,11 +873,7 @@ fn main() -> Result<(), slint::PlatformError> {
         show_presets(&ui);
     });
 
-    ui.run()?;
-    if cfg_bool("power_off_on_exit", false) {
-        let _ = rpc(&json!({"cmd": "power_off"}), Duration::from_secs(2));
-    }
-    Ok(())
+    ui.run()
 }
 
 #[cfg(test)]
@@ -840,6 +912,13 @@ mod tests {
         for (i, (r, d)) in REGIONS.iter().enumerate() {
             assert_eq!(region_index(*r, *d), i as i32);
         }
+    }
+
+    #[test]
+    fn headphones_fall_back_to_the_speaker_without_the_jack() {
+        assert_eq!(effective_output("headphones", false), "speaker");
+        assert_eq!(effective_output("headphones", true), "headphones");
+        assert_eq!(effective_output("bt:AA:BB:CC:DD:EE:FF", false), "bt:AA:BB:CC:DD:EE:FF");
     }
 
     #[test]

@@ -46,7 +46,7 @@ export global Fm {
     in property <float> pk-l;
     in property <float> pk-r;
     // audio
-    in property <[string]> sinks: ["Automática"];
+    in property <[string]> sinks: ["Alto-falante", "Fone de ouvido"];
     in property <int> sink;
     in property <[Toggle]> dsp;
     in property <string> dsp-live;
@@ -73,7 +73,6 @@ export global Fm {
     in property <bool> softmute;
     in property <bool> direct-mix;
     in property <bool> wide;
-    in property <bool> exit-off;
     in property <int> sleep-left;
     in property <[Station]> presets;
     in property <[Station]> stations;
@@ -120,7 +119,6 @@ export global Fm {
     callback snr-set(float);
     callback bal-set(float);
     callback sleep-pick(int);
-    callback exit-off-set(bool);
     public pure function mhz(f: int) -> string {
         floor(f / 100) + "." + mod(floor(f / 10), 10)
     }
@@ -553,7 +551,6 @@ component SettingsTab inherits VerticalLayout {
     SwitchRow { label: "AF pelo RDS"; detail: "Frequências alternativas da mesma rede"; on: Fm.af-on; toggled(v) => { Fm.rds-set(Fm.rds-on, v); } }
     SwitchRow { label: "Banda larga 76–108 MHz"; on: Fm.wide; toggled(v) => { Fm.wide-set(v); } }
     SwitchRow { label: "Mix direto no codec (VBC)"; detail: "Áudio pelo hardware, sem passar pelo processador"; on: Fm.direct-mix; toggled(v) => { Fm.direct-mix-set(v); } }
-    SwitchRow { label: "Desligar o rádio ao fechar"; on: Fm.exit-off; toggled(v) => { Fm.exit-off-set(v); } }
     Section { text: Fm.sleep-left > 0 ? "Desligar em " + ceil(Fm.sleep-left / 60) + " min" : "Desligar após"; }
     Choices { items: ["Nunca", "15 min", "30 min", "60 min"]; cols: 4; selected: -1; picked(i) => { Fm.sleep-pick(i); } }
 }
