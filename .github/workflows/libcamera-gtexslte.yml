@@ -1,0 +1,43 @@
+# samsung-gtexslte: libcamera with the tablet's patches (sprd-dcam in the
+# simple pipeline, the GSP as its converter, the SR259 sensor helper), built
+# as Alpine edge armv7 packages in an armv7 container (qemu) and published
+# to the libcamera-gtexslte prerelease
+name: libcamera-gtexslte
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [gtexslte-port]
+    paths: ["devices/samsung-gtexslte/libcamera/**", ".github/workflows/libcamera-gtexslte.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+      - name: Build (abuild in alpine:edge armv7)
+        run: |
+          mkdir -p out
+          docker run --rm --platform linux/arm/v7 \
+            -v "$PWD/devices/samsung-gtexslte/libcamera:/src:ro" -v "$PWD/out:/out" \
+            alpine:edge sh -euxc '
+              apk add --no-cache alpine-sdk
+              cp -r /src /build && cd /build
+              abuild-keygen -a -n -q
+              abuild -F -r
+              cp ~/packages/*/armv7/*.apk /out/
+            '
+          cd out && sha256sum *.apk > SHA256SUMS && echo "${GITHUB_SHA}" > COMMIT && ls -la
+      - name: Publish (libcamera-gtexslte prerelease)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view libcamera-gtexslte >/dev/null 2>&1 || gh release create libcamera-gtexslte --prerelease --title "libcamera for samsung-gtexslte" --notes "libcamera armv7 packages with the SM-T285M patches. Not a system release." --target "${GITHUB_SHA}"
+          gh release upload libcamera-gtexslte out/*.apk out/SHA256SUMS out/COMMIT --clobber

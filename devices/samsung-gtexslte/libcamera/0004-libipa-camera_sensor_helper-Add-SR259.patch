@@ -1,0 +1,28 @@
+From: Maicon Santos <maiconjs@users.noreply.gitlab.com>
+Subject: [PATCH] libipa: camera_sensor_helper: Add SR259
+
+Without a helper the AGC takes the gain code (16 = 1x) as the gain and
+never raises it: the front camera of the SM-T285M stays dark.
+---
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -913,6 +913,19 @@
+ 
+ } /* namespace */
+ 
++class CameraSensorHelperSr259 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperSr259()
++	{
++		/* The driver's analogue gain control is the gain x16 (16 = 1x) */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 16 };
++		/* 64 at 10 bits, measured on the SM-T285M */
++		blackLevel_ = 4096;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("sr259", CameraSensorHelperSr259)
++
+ #endif /* __DOXYGEN__ */
+ 
+ } /* namespace ipa */

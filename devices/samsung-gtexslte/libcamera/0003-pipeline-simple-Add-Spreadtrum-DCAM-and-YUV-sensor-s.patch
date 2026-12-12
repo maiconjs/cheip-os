@@ -1,0 +1,68 @@
+From a366826c042a25b104490c38480f15b8dc06835a Mon Sep 17 00:00:00 2001
+From: SM-T285M Mainline <noreply@example.invalid>
+Date: Mon, 23 Nov 2026 17:31:14 -0300
+Subject: [PATCH] pipeline: simple: Add Spreadtrum DCAM and YUV sensor support
+
+Add sprd-dcam to supportedDevices[], avoid instantiating SoftwareIsp for
+non-Bayer sensors, and fall back to the active sensor output size when
+CameraSensor::sensorInfo() is unavailable on YUV ISP sensors such as
+Samsung S5K4ECGX.
+---
+ src/libcamera/pipeline/simple/simple.cpp | 26 ++++++++++++++++--------
+ 1 file changed, 17 insertions(+), 9 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 35e0664..db23292 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -265,6 +265,7 @@ static const SimplePipelineInfo supportedDevices[] = {
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
++	{ "sprd-dcam", { { "sprd-gsp", 1 } }, true },
+ 	{ "sun6i-csi", {}, false },
+ };
+ 
+@@ -615,9 +616,15 @@ int SimpleCameraData::init()
+ 	}
+ 
+ 	/*
+-	 * Instantiate Soft ISP if this is enabled for the given driver and no converter is used.
++	 * Instantiate Soft ISP if this is enabled for the given driver, no converter is used,
++	 * and the sensor exposes at least one raw Bayer media bus format.
+ 	 */
+-	if (!converter_ && pipe->swIspEnabled()) {
++	const bool hasRaw = std::any_of(sensor_->mbusCodes().begin(),
++					sensor_->mbusCodes().end(),
++					[](unsigned int c) {
++						return BayerFormat::fromMbusCode(c).isValid();
++					});
++	if (!converter_ && pipe->swIspEnabled() && hasRaw) {
+ 		swIsp_ = std::make_unique<SoftwareIsp>(pipe, sensor_.get(), &controlInfo_);
+ 		if (!swIsp_->isValid()) {
+ 			LOG(SimplePipeline, Warning)
+@@ -1562,13 +1569,14 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	IPACameraSensorInfo sensorInfo;
+-	ret = data->sensor_->sensorInfo(&sensorInfo);
+-	if (ret)
+-		return ret;
+-
+-	data->properties_.set(properties::ScalerCropMaximum, sensorInfo.analogCrop);
+-	data->scalerCrop_ = sensorInfo.analogCrop;
++	IPACameraSensorInfo sensorInfo{};
++	if (!data->sensor_->sensorInfo(&sensorInfo)) {
++		data->properties_.set(properties::ScalerCropMaximum, sensorInfo.analogCrop);
++		data->scalerCrop_ = sensorInfo.analogCrop;
++	} else {
++		data->properties_.set(properties::ScalerCropMaximum, Rectangle(format.size));
++		data->scalerCrop_ = Rectangle(format.size);
++	}
+ 
+ 	/* Configure the video node, taking into account any Bayer pattern change. */
+ 	V4L2PixelFormat videoFormat;
+-- 
+2.53.0
+
