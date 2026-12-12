@@ -33,7 +33,7 @@ jobs:
               abuild-keygen -a -n -q
               find / -xdev -name "*.rsa.pub" -newer /build -not -path "/etc/apk/*" -exec cp -v {} /etc/apk/keys/ \;
               abuild -F -r
-              find / -xdev -name "*.apk" -newer /build -exec cp -v {} /out/ \;
+              find / -xdev -name "libcamera*.apk" -not -path "/var/cache/*" -exec cp -v {} /out/ \;
               ls /out/*.apk
             '
           cd out && sha256sum *.apk > SHA256SUMS && echo "${GITHUB_SHA}" > COMMIT && ls -la
