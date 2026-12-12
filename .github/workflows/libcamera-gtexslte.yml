@@ -31,7 +31,7 @@ jobs:
               apk add --no-cache alpine-sdk
               cp -r /src /build && cd /build
               abuild-keygen -a -n -q
-              . ~/.abuild/abuild.conf && cp "$PACKAGER_PRIVKEY.pub" /etc/apk/keys/
+              find / -xdev -name "*.rsa.pub" -newer /build -not -path "/etc/apk/*" -exec cp -v {} /etc/apk/keys/ \;
               abuild -F -r
               cp ~/packages/*/armv7/*.apk /out/
             '
