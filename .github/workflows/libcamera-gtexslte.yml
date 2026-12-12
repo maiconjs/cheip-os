@@ -30,7 +30,7 @@ jobs:
             alpine:edge sh -euxc '
               apk add --no-cache alpine-sdk
               cp -r /src /build && cd /build
-              abuild-keygen -a -n -q
+              abuild-keygen -a -i -n -q
               abuild -F -r
               cp ~/packages/*/armv7/*.apk /out/
             '
