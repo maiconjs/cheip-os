@@ -33,7 +33,7 @@ jobs:
               abuild-keygen -a -n -q
               find / -xdev -name "*.rsa.pub" -newer /build -not -path "/etc/apk/*" -exec cp -v {} /etc/apk/keys/ \;
               abuild -F -r
-              cp ~/packages/*/armv7/*.apk /out/
+              find ~/packages -name "*.apk" -exec cp -v {} /out/ ;
             '
           cd out && sha256sum *.apk > SHA256SUMS && echo "${GITHUB_SHA}" > COMMIT && ls -la
       - name: Publish (libcamera-gtexslte prerelease)
