@@ -577,7 +577,12 @@ export component CameraApp inherits Rectangle {
         border-radius: 4px; background: #101010; clip: true;
         animate width, height, x, y { duration: 260ms; easing: Theme.ease; }
         if Cam.live: Image {
-            width: parent.width; height: parent.height;
+            // a sensor on its side: the GPU does the quarter turn
+            property <bool> side: Cam.frame-turn == 90;
+            x: side ? (parent.width - parent.height) / 2 : 0;
+            y: side ? (parent.height - parent.width) / 2 : 0;
+            width: side ? parent.height : parent.width; height: side ? parent.width : parent.height;
+            transform-rotation: Cam.frame-turn * 1deg;
             source: Cam.frame; image-fit: cover;
         }
         // rule of thirds

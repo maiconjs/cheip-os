@@ -105,6 +105,7 @@ fn start_preview(ui: &AppWindow, s: &mut St) {
     }
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
+    ui.global::<Cam>().set_frame_turn(camera::gpu_turn(rot) as i32);
     match Preview::start(&cam, rot, cam.front, None, on_frame) {
         Ok(p) => {
             s.preview = Some(p);
@@ -131,6 +132,7 @@ fn start_recording(ui: &AppWindow, s: &mut St) {
     let rot = total_rot(&cam, s.ui_rot);
     let audio = REC_AUDIO.load(Ordering::Relaxed) && crate::perms::allowed("camera", "mic");
     let rec = Rec { path: &path, rot, audio };
+    ui.global::<Cam>().set_frame_turn(camera::gpu_turn(rot) as i32);
     match Preview::start(&cam, rot, cam.front, Some(rec), on_frame) {
         Ok(p) => {
             eprintln!("camera: recording {} (audio {audio})", path.display());

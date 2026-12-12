@@ -438,8 +438,9 @@ export global Cam {
     in property <bool> available: false;
     // a problem to show over the picture ("" = none)
     in property <string> message: "Camera sensor not supported on this model yet";
-    // the preview, already turned upright
+    // the preview, upright once the screen turns it frame-turn degrees more
     in property <image> frame;
+    in property <int> frame-turn: 0;
     // frames are coming in
     in property <bool> live: false;
     // "12 MP · 4:3"

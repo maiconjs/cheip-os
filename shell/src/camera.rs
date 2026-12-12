@@ -148,6 +148,54 @@ pub fn flip_method(deg: u32, mirror: bool) -> &'static str {
     }
 }
 
+/// The quarter turn the screen gives the preview on the GPU (Cam.frame-turn):
+/// a 90° videoflip on the CPU drops a 1280×960 preview to ~3 fps on a Cortex-A7
+pub fn gpu_turn(deg: u32) -> u32 {
+    if deg % 180 == 90 { 90 } else { 0 }
+}
+
+/// What videoflip still does (with the same mirror) before the GPU turn:
+/// mirror∘turn(deg) = turn(q)∘mirror∘turn(deg + q), turn(deg) = turn(q)∘turn(deg − q)
+pub fn cpu_turn(deg: u32, mirror: bool) -> u32 {
+    let q = gpu_turn(deg);
+    if mirror { (deg + q) % 360 } else { (deg + 360 - q) % 360 }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    // a pixel (x, y) of a w×h frame through videoflip `method`, as (x, y, w, h)
+    fn flip(m: &str, (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+        match m {
+            "none" => (x, y, w, h),
+            "clockwise" => (h - 1 - y, x, h, w),
+            "rotate-180" => (w - 1 - x, h - 1 - y, w, h),
+            "counterclockwise" => (y, w - 1 - x, h, w),
+            "horizontal-flip" => (w - 1 - x, y, w, h),
+            "vertical-flip" => (x, h - 1 - y, w, h),
+            "upper-left-diagonal" => (y, x, h, w),
+            _ => (h - 1 - y, w - 1 - x, h, w),
+        }
+    }
+
+    #[test]
+    fn gpu_and_cpu_turns_equal_the_whole_flip() {
+        for deg in [0, 90, 180, 270] {
+            for mirror in [false, true] {
+                let p = (3, 1, 8, 6);
+                let want = flip(flip_method(deg, mirror), p);
+                let mut got = flip(flip_method(cpu_turn(deg, mirror), mirror), p);
+                if gpu_turn(deg) == 90 {
+                    got = flip("clockwise", got);
+                }
+                assert_eq!(got, want, "deg {deg} mirror {mirror}");
+                assert_eq!(cpu_turn(deg, mirror) % 180, 0);
+            }
+        }
+    }
+}
+
 /// ~/Pictures/IMG_20261207_153012.jpg (a _2, _3... when taken in the same second)
 pub fn new_path(dir: &str, prefix: &str, ext: &str) -> PathBuf {
     let d = crate::files::home().join(dir);
@@ -237,7 +285,7 @@ pub use real::{Preview, Rec, Still};
 
 #[cfg(feature = "native")]
 mod real {
-    use super::{flip_method, CamInfo};
+    use super::{cpu_turn, flip_method, CamInfo};
     use crate::media;
     use gstreamer as gst;
     use gstreamer::prelude::*;
@@ -312,7 +360,7 @@ mod real {
             let caps = make("capsfilter")?;
             caps.set_property("caps", rgba_caps(1280, 960));
             let flip = make("videoflip")?;
-            flip.set_property_from_str("method", flip_method(rot, mirror));
+            flip.set_property_from_str("method", flip_method(cpu_turn(rot, mirror), mirror));
             let sink = appsink(on_frame);
             pipe.add_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             let recording = rec.is_some();
