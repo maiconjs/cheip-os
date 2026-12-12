@@ -6,6 +6,22 @@ algorithms:
   - BlackLevel:
       blackLevel: 4096
   - Awb:
+  # CMC10 matrices from the stock Android tuning (camera.sc8830.so, SR259
+  # module), indices 1/2/3 of the SMART CT table; docs/27 section 6; needs the GBRG sr259 driver (v101)
+  - Ccm:
+      ccms:
+        - ct: 3400
+          ccm: [ 1.638, -1.015,  0.377,
+                -0.377,  1.082,  0.295,
+                -0.176, -1.619,  2.795 ]
+        - ct: 4200
+          ccm: [ 1.901, -0.905,  0.004,
+                -0.326,  1.135,  0.192,
+                -0.081, -0.939,  2.021 ]
+        - ct: 5800
+          ccm: [ 1.926, -0.880, -0.047,
+                -0.279,  1.297, -0.019,
+                -0.044, -0.592,  1.637 ]
   - Adjust:
   - Agc:
 ...

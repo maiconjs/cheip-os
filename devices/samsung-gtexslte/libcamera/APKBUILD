@@ -4,7 +4,7 @@ maintainer="Robert Mader <robert.mader@collabora.com>"
 pkgname=libcamera
 _pkgver=0.8.0
 pkgver=9999$_pkgver
-pkgrel=4
+pkgrel=5
 pkgdesc="Linux camera framework"
 url="https://libcamera.org/"
 arch="all"
@@ -156,6 +156,6 @@ sha512sums="
 7918e3e2eed6ea6413936c30c88b752ba7c2da568c75236b2f5740e311b7b16fc6b4cc21413f4751af252843d0b98ad45ca41033e65686a9e9cdfa8d05f467c2  0002-libcamera-Add-quad-Bayer-CFA-layout-support.patch
 3bba6efad154a65b472facc78744ae13fdf35856dcf434a56c65e72b4258e563e061f2de5e48b42ef54b965c4504ce06e04ef7d3831c975d15bff43e139dbfbb  0003-pipeline-simple-Add-Spreadtrum-DCAM-and-YUV-sensor-s.patch
 4114680a8e8894dfc66038d05aa2dcd5b675bc358bbadb857698854442bfa672e7922a2113e582ba2b910cdca5f21f01a690c8cc1cd61a5a1b8e23a6a0152ec4  0004-libipa-camera_sensor_helper-Add-SR259.patch
-2ee566653b17d565d2c0de67cbe6ebad25df5aac6051cad78e6bae52016fa2ca0247e964d735ac776b3e0bd447ead9c4fcb26cd7629228cdba3ceb91b46f378f  sr259.yaml
+20295f9e3534289ea829ebad334a5647d28254bee5093a005b7910176d529f4dd63f8648e718f776d349c4869f7a6668872f370180b7d96e2f7e5756d292865b  sr259.yaml
 bab0fd4a870083dffe926dd2b140fe7ac78f7f7bb86b5320ca064c8dc7ff219fd936a6c0e74e40e737e8ededbba63c664c16ae39613459ad08896a3c6c89dc2b  configuration.yaml
 "
